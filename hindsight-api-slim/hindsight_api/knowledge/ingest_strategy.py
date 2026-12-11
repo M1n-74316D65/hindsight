@@ -21,7 +21,8 @@ For each file it handles, an extension returns either:
 - **files**: raw files, each ingested as its own document of the same bank (``<document_id>/<name>``,
   an upsert like any ingest) and chunked by the knowledge bank, or by the strategy again if it
   maps their type (up to ``MAX_DEPTH`` levels); or
-- **passages**: already chunked, embedded as they are.
+- **passages**: already chunked, embedded as they are. With ``keep_original=False`` the uploaded
+  file is deleted once they are committed (a 3D model whose rendered picture is what gets searched).
 
 Extensions run on the worker, inside the document's ingest, with its retries. A ``ValueError``
 fails the document for good; any other error is retried. ``version`` is part of the document's
@@ -89,10 +90,17 @@ class IngestOutput:
 
     files: list[OutputFile] | None = None
     passages: list[OutputPassage] | None = None
+    #: Keep the uploaded file once its passages are committed. False drops it then: the passages (and
+    #: their media, such as a rendered picture) are what is searched and shown, and the original lives
+    #: elsewhere (the document id can say where). The document stays, with ``has_original`` false and no
+    #: file to download; ingesting the same file again is still recognised as unchanged. Passages only.
+    keep_original: bool = True
 
     def __post_init__(self) -> None:
         if (self.files is None) == (self.passages is None):
             raise ValueError("an ingest extension's output holds either files or passages")
+        if not self.keep_original and self.passages is None:
+            raise ValueError("keep_original=False applies to passages: a file split into files keeps its original")
 
 
 class IngestExtension(ABC):

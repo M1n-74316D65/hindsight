@@ -442,6 +442,14 @@ class LinePassages(IngestExtension):
         return IngestOutput(passages=[OutputPassage(modality="text", text=f"{prefix} {x}") for x in lines])
 
 
+class PassagesWithoutOriginal(IngestExtension):
+    """One text passage per line, and the upload is not kept: the passages are all the bank needs."""
+
+    async def ingest(self, file: IngestFile) -> IngestOutput:
+        lines = [line for line in file.data.decode().splitlines() if line.strip()]
+        return IngestOutput(passages=[OutputPassage(modality="text", text=x) for x in lines], keep_original=False)
+
+
 class EmitsAnUnreadableFile(IngestExtension):
     async def ingest(self, file: IngestFile) -> IngestOutput:
         return IngestOutput(files=[OutputFile(name="x", data=b"\x00", filename="x.bin")])
@@ -456,6 +464,7 @@ STRATEGIES = {
     "assets": {".bundle": _entry(Unbundle), "text/x-log": _entry(LinePassages, prefix="LOG")},
     "other-prefix": {".log": _entry(LinePassages, prefix="OTHER")},
     "broken": {".bundle": _entry(EmitsAnUnreadableFile)},
+    "passages-only": {".model": _entry(PassagesWithoutOriginal)},
 }
 
 
@@ -546,6 +555,57 @@ async def test_a_raw_file_we_cannot_chunk_fails_its_source_with_the_reason(api_c
     await _upload(api_client, kb, [("pack.bundle", b"{}", "application/octet-stream")], opts)
     doc = (await api_client.get(f"{KB}/{kb}/documents/pack")).json()
     assert doc["status"] == "failed" and "unsupported file type" in doc["error"]
+
+
+async def test_an_extension_can_keep_its_passages_and_not_the_original(api_client, memory, kb, strategies, monkeypatch):  # noqa: F811
+    deleted: list[str] = []
+    real_delete = memory._file_storage.delete
+
+    async def delete(key: str) -> None:
+        deleted.append(key)
+        await real_delete(key)
+
+    monkeypatch.setattr(memory._file_storage, "delete", delete)
+    model = b"a red chair\na wooden table\n"
+    # A slash in the id, as a document named after where its original lives.
+    doc_id = "s3://assets/props/chair.model"
+    opts = [{"document_id": doc_id, "strategy": "passages-only"}]
+    await _upload(api_client, kb, [("chair.model", model, "application/octet-stream")], opts)
+
+    # Ready and searchable from its passages; the upload itself is gone from storage.
+    detail = (await api_client.get(f"{KB}/{kb}/documents/{doc_id}")).json()
+    assert detail["status"] == "ready", detail
+    assert _passages(detail) == ["a red chair", "a wooden table"]
+    assert detail["has_original"] is False
+    assert (await api_client.get(f"{KB}/{kb}/documents/{doc_id}/file")).status_code == 404
+    assert len(deleted) == 1
+    with pytest.raises(FileNotFoundError):
+        await memory._file_storage.retrieve(deleted[0])
+    assert [r["document_id"] for r in await _search(api_client, kb, query="chair")] == [doc_id]
+
+    # The same file again is recognised as unchanged, though its original is not there to compare.
+    again = await _upload(api_client, kb, [("chair.model", model, "application/octet-stream")], opts)
+    assert again.json()["unchanged_document_ids"] == [doc_id], again.text
+
+    # A changed file is ingested again, and its upload dropped the same way.
+    await _upload(api_client, kb, [("chair.model", b"a blue chair\n", "application/octet-stream")], opts)
+    detail = (await api_client.get(f"{KB}/{kb}/documents/{doc_id}")).json()
+    assert _passages(detail) == ["a blue chair"] and detail["has_original"] is False
+    assert len(deleted) == 2
+
+
+async def test_an_extension_keeps_the_original_unless_it_says_otherwise(api_client, kb, strategies):  # noqa: F811
+    opts = [{"document_id": "log", "strategy": "assets"}]
+    await _upload(api_client, kb, [("app.log", b"boot ok\n", "text/x-log")], opts)
+    detail = (await api_client.get(f"{KB}/{kb}/documents/log")).json()
+    assert detail["status"] == "ready" and detail["has_original"] is True
+    assert (await api_client.get(f"{KB}/{kb}/documents/log/file")).content == b"boot ok\n"
+
+
+def test_only_passages_can_leave_the_original_behind():
+    IngestOutput(passages=[], keep_original=False)
+    with pytest.raises(ValueError, match="keep_original=False applies to passages"):
+        IngestOutput(files=[], keep_original=False)
 
 
 def test_strategies_are_parsed_and_matched_by_extension_or_content_type():

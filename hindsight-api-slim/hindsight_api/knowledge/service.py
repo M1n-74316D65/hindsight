@@ -663,6 +663,8 @@ class _InFlight:
     #: whether the store skipped it as replaced meanwhile.
     staged: int = 0
     replaced: bool = False
+    #: Its extension asked not to keep the upload once the passages are in (``IngestOutput.keep_original``).
+    drop_original: bool = False
 
 
 @dataclass
@@ -1570,6 +1572,28 @@ class KnowledgeService:
             if was_split:
                 derived = await self.store.derived_documents(bank_id, was_split)
                 await self._delete_trees(bank_id, [c for children in derived.values() for c in children])
+            await drop_originals([d for d in kept if d.drop_original])
+
+        async def drop_originals(docs_: list[_InFlight]) -> None:
+            """The extension asked not to keep the upload (``IngestOutput.keep_original``): now that its
+            passages are in, the document forgets its file and the file goes. Only while the document still
+            holds this version's file, as every status update. A failure here leaves the original stored,
+            nothing worse: the passages are committed and the document is ready either way."""
+            if not docs_:
+                return
+            try:
+                dropped = set(
+                    await self.store.set_statuses(
+                        bank_id,
+                        [
+                            StatusUpdate(d.work.document_id, "ready", None, d.work.storage_key, drop_file=True)
+                            for d in docs_
+                        ],
+                    )
+                )
+                await self._delete_keys([d.work.storage_key for d in docs_ if d.work.document_id in dropped])
+            except Exception:
+                logger.warning(f"Knowledge ingest {bank_id}: could not drop originals", exc_info=True)
 
         async def commit_when_embedded(group: list[_InFlight]) -> None:
             await asyncio.gather(*{id(t): t for d in group for t in d.rounds}.values())
@@ -1803,6 +1827,7 @@ class KnowledgeService:
             await self._write_derived(bank_id, document, w.storage_key, made.files, w.strategy, caller, depth, settings)
             return None
         # A strategy that returned passages has done the splitting already.
+        doc.drop_original = not made.keep_original
         emitted = _drafts_of(made.passages or [])
         for d in emitted:
             self._check_passage_modality(d.modality, settings)
