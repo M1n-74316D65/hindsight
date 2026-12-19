@@ -26,7 +26,10 @@ export const SESSION_CONFIG_FIELDS = [
  */
 export const SESSION_RETENTION_FIELD = "session_retention_days";
 
-export type SessionConfigEdits = Record<(typeof SESSION_CONFIG_FIELDS)[number][0], boolean | null> & {
+export type SessionConfigEdits = Record<
+  (typeof SESSION_CONFIG_FIELDS)[number][0],
+  boolean | null
+> & {
   session_retention_days: number | null;
 };
 
