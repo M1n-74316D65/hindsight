@@ -18497,7 +18497,7 @@
           "has_original": {
             "type": "boolean",
             "title": "Has Original",
-            "description": "Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed.",
+            "description": "Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed for good.",
             "default": true
           },
           "source_document_id": {
@@ -18659,7 +18659,7 @@
           "has_original": {
             "type": "boolean",
             "title": "Has Original",
-            "description": "Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed.",
+            "description": "Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed for good.",
             "default": true
           },
           "source_document_id": {

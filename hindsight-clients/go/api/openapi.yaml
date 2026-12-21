@@ -12774,7 +12774,7 @@ components:
           default: true
           description: "Whether the original file is stored (``document_url`` serves\
             \ it). False for a document whose ingest extension kept only its passages,\
-            \ and for one that failed."
+            \ and for one that failed for good."
           title: Has Original
           type: boolean
         source_document_id:
@@ -12921,7 +12921,7 @@ components:
           default: true
           description: "Whether the original file is stored (``document_url`` serves\
             \ it). False for a document whose ingest extension kept only its passages,\
-            \ and for one that failed."
+            \ and for one that failed for good."
           title: Has Original
           type: boolean
         source_document_id:

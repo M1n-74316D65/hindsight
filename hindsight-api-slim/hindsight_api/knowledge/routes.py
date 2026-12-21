@@ -174,7 +174,7 @@ class KnowledgeDocumentResponse(BaseModel):
     has_original: bool = Field(
         default=True,
         description="Whether the original file is stored (``document_url`` serves it). False for a document "
-        "whose ingest extension kept only its passages, and for one that failed.",
+        "whose ingest extension kept only its passages, and for one that failed for good.",
     )
     source_document_id: str | None = Field(
         default=None, description="The document a pre-processing strategy split this one out of."

@@ -3711,7 +3711,7 @@ export type KnowledgeDocumentDetailResponse = {
   /**
    * Has Original
    *
-   * Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed.
+   * Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed for good.
    */
   has_original?: boolean;
   /**
@@ -3797,7 +3797,7 @@ export type KnowledgeDocumentResponse = {
   /**
    * Has Original
    *
-   * Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed.
+   * Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed for good.
    */
   has_original?: boolean;
   /**

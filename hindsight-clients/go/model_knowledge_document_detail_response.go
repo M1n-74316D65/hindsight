@@ -35,7 +35,7 @@ type KnowledgeDocumentDetailResponse struct {
 	UpdatedAt NullableTime `json:"updated_at"`
 	// API path that streams the original file.
 	DocumentUrl string `json:"document_url"`
-	// Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed.
+	// Whether the original file is stored (``document_url`` serves it). False for a document whose ingest extension kept only its passages, and for one that failed for good.
 	HasOriginal *bool `json:"has_original,omitempty"`
 	SourceDocumentId NullableString `json:"source_document_id,omitempty"`
 	Passages []KnowledgePassageResponse `json:"passages"`

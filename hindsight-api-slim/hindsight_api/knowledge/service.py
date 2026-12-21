@@ -1583,21 +1583,35 @@ class KnowledgeService:
         async def drop_originals(docs_: list[_InFlight]) -> None:
             """The extension asked not to keep the upload (``IngestOutput.keep_original``): now that its
             passages are in, the document forgets its file and the file goes. Only while the document still
-            holds this version's file, as every status update. A failure here leaves the original stored,
-            nothing worse: the passages are committed and the document is ready either way."""
+            holds this version's file, as every status update, and only when every passage is there: two
+            copies of one task running at once can leave a short document (see ``set_statuses``), and its
+            original is then the only whole copy. A failure here is logged, and at worst leaves a file
+            stored: the passages are committed and the document is ready either way."""
             if not docs_:
                 return
             try:
+                stored = await self.store.get_documents(bank_id, [d.work.document_id for d in docs_])
+                whole = []
+                for d in docs_:
+                    row = stored.get(d.work.document_id)
+                    if row is not None and row.passage_count == d.staged + len(d.passages):
+                        whole.append(d)
+                    else:
+                        logger.warning(
+                            f"Knowledge ingest {bank_id}/{d.work.document_id}: original kept, passages are missing"
+                        )
+                if not whole:
+                    return
                 dropped = set(
                     await self.store.set_statuses(
                         bank_id,
                         [
                             StatusUpdate(d.work.document_id, "ready", None, d.work.storage_key, drop_file=True)
-                            for d in docs_
+                            for d in whole
                         ],
                     )
                 )
-                await self._delete_keys([d.work.storage_key for d in docs_ if d.work.document_id in dropped])
+                await self._delete_keys([d.work.storage_key for d in whole if d.work.document_id in dropped])
             except Exception:
                 logger.warning(f"Knowledge ingest {bank_id}: could not drop originals", exc_info=True)
 

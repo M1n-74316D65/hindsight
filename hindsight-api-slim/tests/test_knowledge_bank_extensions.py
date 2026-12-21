@@ -7,11 +7,12 @@ the validator sees and what a strategy's output becomes, not retrieval quality.
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
 from hindsight_api.config import clear_config_cache
+from hindsight_api.engine.schema import fq_table
 from hindsight_api.extensions import (
     BankListResult,
     BankListScope,
@@ -29,7 +30,17 @@ from hindsight_api.knowledge.ingest_strategy import (
     OutputFile,
     OutputPassage,
 )
-from tests.test_knowledge_banks import KB, _png, _search, _upload, fake_embedder, judge, kb  # noqa: F401  (fixtures)
+from hindsight_api.knowledge.service import get_knowledge_service
+from tests.test_knowledge_banks import (  # noqa: F401  (fixtures)
+    KB,
+    _png,
+    _search,
+    _upload,
+    fake_embedder,
+    judge,
+    kb,
+    memory_budget_mb,
+)
 
 # --- access control (operation validator) ---------------------------------------------------------
 
@@ -387,8 +398,6 @@ async def test_reflect_leaves_out_a_linked_bank_the_caller_cannot_read(
     request_context,
     install_validator,
 ):
-    from dataclasses import replace
-
     from hindsight_api.engine.reflect.tools import tool_recall
 
     secret = f"secret-{uuid.uuid4().hex[:8]}"
@@ -612,6 +621,97 @@ async def test_an_extension_can_keep_its_passages_and_not_the_original(api_clien
     detail = (await api_client.get(f"{KB}/{kb}/documents/{doc_id}")).json()
     assert _passages(detail) == ["a blue chair"] and detail["has_original"] is False
     assert len(deleted) == 2
+
+
+@pytest.fixture
+def after_commit(memory, monkeypatch):
+    """Runs something between the commit of a document's passages and the drop of its original."""
+    store = get_knowledge_service(memory).store
+    real = store.replace_passages
+
+    def configure(change_items=lambda items: items, then=None) -> None:
+        async def commit(bank_id, items):
+            done = await real(bank_id, change_items(items))
+            if then:
+                await then(store, bank_id, items)
+            return done
+
+        monkeypatch.setattr(store, "replace_passages", commit)
+
+    return configure
+
+
+async def _ingest_model(api_client, memory, kb, text: bytes = b"a red chair\na wooden table\n"):  # noqa: F811
+    opts = [{"document_id": "m", "strategy": "passages-only"}]
+    await _upload(api_client, kb, [("chair.model", text, "application/octet-stream")], opts)
+    return (await get_knowledge_service(memory).store.get_documents(kb, ["m"]))["m"]
+
+
+async def test_the_original_stays_when_the_committed_document_is_short(  # noqa: F811
+    api_client, memory, kb, strategies, after_commit
+):
+    # Two copies of one task running at once can lose staged pieces: the original is then the only whole copy.
+    after_commit(change_items=lambda items: [replace(i, passages=i.passages[:-1]) for i in items])
+    doc = await _ingest_model(api_client, memory, kb)
+    assert doc.status == "ready" and doc.passage_count == 1
+    assert doc.storage_key and await memory._file_storage.retrieve(doc.storage_key)
+
+
+async def test_a_newer_upload_is_not_dropped_for_the_version_before_it(  # noqa: F811
+    api_client, memory, kb, strategies, after_commit
+):
+    newer = "kb/files/newer/chair.model"
+    await memory._file_storage.store(b"newer", newer)
+
+    async def upload_lands(store, bank_id, items):
+        async with (await store._pool()).acquire() as conn:
+            await conn.execute(
+                f"UPDATE {fq_table('kb_documents')} SET storage_key = $1, status = 'pending' "
+                "WHERE bank_id = $2 AND document_id = 'm'",
+                newer,
+                bank_id,
+            )
+
+    after_commit(then=upload_lands)
+    doc = await _ingest_model(api_client, memory, kb)
+    assert (doc.storage_key, doc.status) == (newer, "pending")
+    assert await memory._file_storage.retrieve(newer) == b"newer"
+
+
+async def test_a_document_is_ready_when_its_original_cannot_be_dropped(  # noqa: F811
+    api_client, memory, kb, strategies, monkeypatch
+):
+    store = get_knowledge_service(memory).store
+    real = store.set_statuses
+
+    async def set_statuses(bank_id, updates):
+        if any(u.drop_file for u in updates):
+            raise RuntimeError("database away")
+        return await real(bank_id, updates)
+
+    monkeypatch.setattr(store, "set_statuses", set_statuses)
+    doc = await _ingest_model(api_client, memory, kb)
+    assert doc.status == "ready" and doc.passage_count == 2
+    assert await memory._file_storage.retrieve(doc.storage_key)
+
+
+async def test_a_document_ingested_in_staged_pieces_drops_its_original(  # noqa: F811
+    api_client, memory, kb, strategies, monkeypatch, memory_budget_mb
+):
+    memory_budget_mb(1)
+    store = get_knowledge_service(memory).store
+    pieces: list[int] = []
+    real = store.stage_passages
+
+    async def spy(bank_id, items):
+        pieces.extend(len(i.passages) for i in items)
+        return await real(bank_id, items)
+
+    monkeypatch.setattr(store, "stage_passages", spy)
+    lines = "\n".join(f"part {n} " + "word " * 400 for n in range(1000))  # ~2 MB
+    doc = await _ingest_model(api_client, memory, kb, lines.encode())
+    assert pieces and doc.status == "ready" and doc.passage_count == 1000 > sum(pieces)
+    assert doc.storage_key is None
 
 
 async def test_an_extension_keeps_the_original_unless_it_says_otherwise(api_client, kb, strategies):  # noqa: F811
