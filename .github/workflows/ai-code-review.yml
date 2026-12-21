@@ -48,7 +48,7 @@ jobs:
       ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
     steps:
       - name: Checkout PR (full history for main...HEAD diff)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
@@ -84,13 +84,13 @@ jobs:
             || echo "note: ai_review_feedback.py not on main yet (bootstrap PR); using the PR copy"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
       - name: Fetch GitHub OIDC token (audience api.anthropic.com)
         id: oidc
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const token = await core.getIDToken('https://api.anthropic.com');

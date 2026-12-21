@@ -33,7 +33,7 @@ jobs:
     if: github.event.pull_request.merged == true
     steps:
       - name: Checkout (for the learner script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Pin the learner script to main
         # The learner runs with HINDSIGHT_API_KEY in its env. Running main's copy (never
@@ -44,7 +44,7 @@ jobs:
           git checkout origin/main -- .github/scripts/ai_review_feedback.py
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
