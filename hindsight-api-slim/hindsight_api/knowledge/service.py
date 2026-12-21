@@ -1299,6 +1299,28 @@ class KnowledgeService:
         await self._delete_keys([k for d in rows if (k := previous.get(d.document_id)) and k != d.storage_key])
         return saved
 
+    async def _count_passages(self, bank_id: str, expected: dict[str, int]) -> dict[str, int]:
+        """How many of each document's first ``expected`` passages can be read back. Read, not taken from
+        ``passage_count``: a store may record there what the commit announced. A window at a time, as a
+        document staged in pieces is too big to hold whole."""
+        window = 256
+        found = dict.fromkeys(expected, 0)
+        batch: list[tuple[str, int, int]] = []
+        size = 0
+        for document_id, count in expected.items():
+            for first in range(0, count, window):
+                last = min(first + window, count) - 1
+                if batch and size + last - first + 1 > window:
+                    for key, passages in (await self.store.passage_ranges(bank_id, batch)).items():
+                        found[key[0]] += len(passages)
+                    batch, size = [], 0
+                batch.append((document_id, first, last))
+                size += last - first + 1
+        if batch:
+            for key, passages in (await self.store.passage_ranges(bank_id, batch)).items():
+                found[key[0]] += len(passages)
+        return found
+
     async def _delete_keys(self, keys: list[str]) -> None:
         if not keys:
             return
@@ -1590,11 +1612,12 @@ class KnowledgeService:
             if not docs_:
                 return
             try:
-                stored = await self.store.get_documents(bank_id, [d.work.document_id for d in docs_])
+                present = await self._count_passages(
+                    bank_id, {d.work.document_id: d.staged + len(d.passages) for d in docs_}
+                )
                 whole = []
                 for d in docs_:
-                    row = stored.get(d.work.document_id)
-                    if row is not None and row.passage_count == d.staged + len(d.passages):
+                    if present[d.work.document_id] == d.staged + len(d.passages):
                         whole.append(d)
                     else:
                         logger.warning(

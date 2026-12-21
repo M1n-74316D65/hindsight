@@ -657,6 +657,20 @@ async def test_the_original_stays_when_the_committed_document_is_short(  # noqa:
     assert doc.storage_key and await memory._file_storage.retrieve(doc.storage_key)
 
 
+async def test_the_original_stays_when_staged_pieces_were_lost_but_the_count_says_otherwise(  # noqa: F811
+    api_client, memory, kb, strategies, after_commit
+):
+    # A store may record the count the commit announced, so the passages themselves are what is checked.
+    async def lose_one(store, bank_id, items):
+        async with (await store._pool()).acquire() as conn:
+            await conn.execute(f"DELETE FROM {fq_table('kb_passages')} WHERE bank_id = $1 AND idx = 0", bank_id)
+
+    after_commit(then=lose_one)
+    doc = await _ingest_model(api_client, memory, kb)
+    assert doc.status == "ready" and doc.passage_count == 2
+    assert await memory._file_storage.retrieve(doc.storage_key)
+
+
 async def test_a_newer_upload_is_not_dropped_for_the_version_before_it(  # noqa: F811
     api_client, memory, kb, strategies, after_commit
 ):
