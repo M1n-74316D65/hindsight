@@ -141,7 +141,7 @@ class HindsightProvider(ContextProvider):
             logger.debug("Hindsight bank resolution failed: %s", e)
             return
         if self._enable_tools:
-            context.extend_tools(self.source_id, self._build_tools(bank_id))
+            context.extend_tools(self.source_id, self._build_tools(bank_id, getattr(session, "session_id", None)))
         if not self._auto_recall:
             return
         query = self._build_query(context)
@@ -194,9 +194,7 @@ class HindsightProvider(ContextProvider):
             bank_id = self._resolve_bank(session, state)
             await self._ensure_bank(bank_id)
             session_id = getattr(session, "session_id", None)
-            tags = list(self._tags or [])
-            if self._session_tag and session_id:
-                tags.append(f"session:{session_id}")
+            tags = self._retain_tags(session_id)
             await self._client.aretain(
                 bank_id=bank_id,
                 content=content,
@@ -205,11 +203,12 @@ class HindsightProvider(ContextProvider):
                 # document instead of duplicating its memories.
                 document_id=self._turn_document_id(session_id, content),
                 metadata={"source": "agent-framework"},
-                tags=tags or None,
+                tags=tags,
                 retain_async=self._retain_async,
             )
         except Exception as e:
-            logger.debug("Hindsight retain failed: %s", e)
+            # Never fail the run, but don't hide that memory is not being saved.
+            logger.warning("Hindsight retain failed (nothing was saved this turn): %s", e)
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -239,6 +238,13 @@ class HindsightProvider(ContextProvider):
             raise ValueError("bank_id resolver must return a non-empty string")
         return bank_id
 
+    def _retain_tags(self, session_id: Optional[str]) -> Optional[list[str]]:
+        """Tags for a retain: the configured tags, plus ``session:<id>`` if enabled."""
+        tags = list(self._tags or [])
+        if self._session_tag and session_id:
+            tags.append(f"session:{session_id}")
+        return tags or None
+
     @staticmethod
     def _turn_document_id(session_id: Optional[str], content: str) -> str:
         """A document id that is the same every time the same turn is retained."""
@@ -259,7 +265,7 @@ class HindsightProvider(ContextProvider):
             logger.debug("Bank creation for %s: %s", bank_id, e)
         self._initialized_banks.add(bank_id)
 
-    def _build_tools(self, bank_id: str) -> list[Any]:
+    def _build_tools(self, bank_id: str, session_id: Optional[str] = None) -> list[Any]:
         """Memory tools bound to this run's bank."""
 
         @tool(name="hindsight_retain", description="Save something worth remembering to long-term memory.")
@@ -269,7 +275,7 @@ class HindsightProvider(ContextProvider):
                 bank_id=bank_id,
                 content=content,
                 context=self._context,
-                tags=self._tags,
+                tags=self._retain_tags(session_id),
                 retain_async=self._retain_async,
             )
             return "Saved to memory."

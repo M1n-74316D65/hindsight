@@ -49,9 +49,11 @@ HindsightProvider(bank_id="user-123", hindsight_api_url="http://localhost:8888")
 | `before_run` | Recall memories relevant to the user's message and inject them as a `## Memories` block in the agent's instructions. |
 | `after_run` | Retain the user input and agent response so future runs can recall them. |
 
-Memories live in a Hindsight **bank**. You choose whether a bank belongs to an agent, a user or a session. Recall and retain are best-effort: if Hindsight is unreachable the agent still runs.
+Memories live in a Hindsight **bank**. You choose whether a bank belongs to an agent, a user or a session. Recall and retain are best-effort: if Hindsight is unreachable the agent still runs. A failed recall is logged at `DEBUG`. A failed retain is logged at `WARNING`, because it means that turn was not saved.
 
 By default, retains are queued on the server (`retain_async=True`), so a run never waits for fact extraction. Each retained turn gets a stable document id, derived from the session id and the turn's text, so replaying the same turn replaces its document instead of adding a duplicate.
+
+**Retain, then recall right away.** With `retain_async=True`, `run()` returns before the server has processed the turn. If code retains something and immediately recalls it, for example two back-to-back runs or a test, the memory may not be there yet. Pass `retain_async=False` to wait for each retain to finish. That adds the server's processing time to every run.
 
 ## One bank per user
 
@@ -71,7 +73,11 @@ Automatic recall and retain cover most agents. To let the model also save, searc
 HindsightProvider(bank_id="user-123", enable_tools=True)
 ```
 
-This adds `hindsight_retain`, `hindsight_recall` and `hindsight_reflect` to each run, bound to that run's bank. They work alongside `auto_recall` and `auto_retain`; set those to `False` if you want the tools only.
+This adds `hindsight_retain`, `hindsight_recall` and `hindsight_reflect` to each run, bound to that run's bank. They work alongside `auto_recall` and `auto_retain`; set those to `False` if you want the tools only. The retain tool uses the same `tags`, `retain_async` and `session_tag` settings as automatic retain.
+
+### Tool errors
+
+The tools don't catch Hindsight errors. If the server is unreachable or a call times out (reflect is the slowest, since it reasons over memory), the exception goes to Agent Framework's function-calling layer. The run does not fail. The model gets a short `Error: Function failed.` result and can carry on or tell the user, and the framework logs the exception. The model only sees the exception text if you set `include_detailed_errors=True` on the function-invocation configuration. Automatic recall and retain are unaffected: they skip the failure and let the run finish.
 
 ## Configuration
 
@@ -89,7 +95,7 @@ This adds `hindsight_retain`, `hindsight_recall` and `hindsight_reflect` to each
 | `recall_tags`, `recall_tags_match` | none, `any` | Filter recall by tag (`any`, `all`, `any_strict`, `all_strict`). |
 | `mission` | none | Creates the bank with this fact-extraction mission on first use. |
 | `auto_recall`, `auto_retain` | `True` | Turn automatic recall or retain off. |
-| `retain_async` | `True` | Queue retains on the server instead of waiting for them. |
+| `retain_async` | `True` | Queue retains on the server instead of waiting for them. A memory may not be recallable the moment `run()` returns. |
 | `session_tag` | `False` | Also tag retained memories `session:<session_id>`. |
 | `enable_tools` | `False` | Give the agent the three memory tools. |
 | `source_id` | `hindsight` | Source id attached to injected context. |

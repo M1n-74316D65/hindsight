@@ -4,13 +4,19 @@ Like test_provider.py these use the real Agent Framework base classes; only the
 Hindsight client is mocked.
 """
 
+import inspect
+import logging
+import re
 import types
+from pathlib import Path
 
 import pytest
 from agent_framework import Agent, AgentSession, BaseChatClient, ChatResponse, Message
 from conftest import fake_client, session_context
 
 from hindsight_agent_framework import HindsightProvider
+
+PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 
 
 def _session(session_id="sess-1") -> AgentSession:
@@ -225,3 +231,66 @@ async def test_agent_run_recalls_then_retains_through_the_real_pipeline():
     assert "Suggest a recipe" in kwargs["content"] and "noted" in kwargs["content"]
     assert kwargs["document_id"].startswith("agent-framework-")
     assert "User prefers vegetarian food" not in kwargs["content"]
+
+
+# ── client floor ─────────────────────────────────────────────────────────────
+
+
+def _declared_client_floor() -> tuple[int, ...]:
+    match = re.search(r'"hindsight-client>=([0-9.]+)', PYPROJECT.read_text())
+    assert match, "pyproject.toml must declare a hindsight-client floor"
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def test_declared_client_floor_has_retain_async():
+    """``aretain(retain_async=...)`` first shipped in hindsight-client 0.6.0.
+
+    On older clients every retain raised TypeError, which after_run swallowed, so
+    nothing was stored and nothing was logged. The floor must stay at or above it.
+    """
+    assert _declared_client_floor() >= (0, 6, 0)
+
+
+def test_installed_client_accepts_every_retain_argument_the_provider_sends():
+    from hindsight_client import Hindsight
+
+    accepted = set(inspect.signature(Hindsight.aretain).parameters)
+    assert {"bank_id", "content", "context", "document_id", "metadata", "tags", "retain_async"} <= accepted
+
+
+# ── failures are visible ─────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_retain_failure_is_logged_as_a_warning_and_does_not_raise(caplog):
+    client = fake_client()
+    client.aretain.side_effect = TypeError("aretain() got an unexpected keyword argument 'retain_async'")
+    provider = HindsightProvider(bank_id="b", client=client)
+    ctx = session_context(response_text="ok")
+
+    with caplog.at_level(logging.WARNING, logger="hindsight_agent_framework.provider"):
+        await provider.after_run(agent=None, session=_session(), context=ctx, state={})
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "retain failed" in warnings[0].getMessage()
+    assert "retain_async" in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_retain_tool_honors_session_tag():
+    client = fake_client()
+    provider = HindsightProvider(bank_id="b", client=client, enable_tools=True, session_tag=True, tags=["app"])
+    ctx = session_context()
+    await provider.before_run(agent=None, session=_session("s5"), context=ctx, state={})
+
+    await _tools_by_name(ctx)["hindsight_retain"].invoke(content="note")
+    assert client.aretain.await_args.kwargs["tags"] == ["app", "session:s5"]
+
+    # Off by default: the tool adds no session tag.
+    client2 = fake_client()
+    plain = HindsightProvider(bank_id="b", client=client2, enable_tools=True, tags=["app"])
+    ctx2 = session_context()
+    await plain.before_run(agent=None, session=_session("s5"), context=ctx2, state={})
+    await _tools_by_name(ctx2)["hindsight_retain"].invoke(content="note")
+    assert client2.aretain.await_args.kwargs["tags"] == ["app"]

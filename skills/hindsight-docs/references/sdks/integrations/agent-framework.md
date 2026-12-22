@@ -37,7 +37,7 @@ await agent.run("Suggest a recipe.", session=session)  # recalls the preference
 | `before_run` | Recall memories relevant to the user's message and inject them as a `## Memories` block in the agent's instructions. |
 | `after_run` | Retain the user input + agent response so future runs build on them. |
 
-Memories live in a Hindsight **bank** — one per user, agent, or session (you choose via `bank_id`). Recall and retain are best-effort: a memory hiccup never blocks the agent.
+Memories live in a Hindsight **bank** — one per user, agent, or session (you choose via `bank_id`). Recall and retain are best-effort: a memory hiccup never blocks the agent. Failed retains are logged at `WARNING`.
 
 ## One bank per user
 
@@ -51,11 +51,11 @@ Add `session_tag=True` to tag retained memories `session:<session_id>`, which yo
 
 ## Memory tools
 
-Set `enable_tools=True` to give the agent `hindsight_retain`, `hindsight_recall` and `hindsight_reflect` tools, bound to the run's bank. They work alongside automatic recall and retain.
+Set `enable_tools=True` to give the agent `hindsight_retain`, `hindsight_recall` and `hindsight_reflect` tools, bound to the run's bank. They work alongside automatic recall and retain. If a tool call fails (server unreachable, reflect timeout), the run keeps going: the model gets an `Error: Function failed.` result and Agent Framework logs the exception.
 
 ## Configuration
 
-`HindsightProvider(bank_id, ...)` accepts `hindsight_api_url`, `api_key`, `budget` (low/mid/high), `max_tokens`, `tags`, `recall_tags`, `mission`, `auto_recall`, `auto_retain`, `retain_async` (default `True`: retains are queued on the server), `session_tag`, `enable_tools`, and more. Each retained turn gets a stable document id, so replaying a turn replaces its document instead of duplicating it. Process-wide defaults can be set with `configure(...)`.
+`HindsightProvider(bank_id, ...)` accepts `hindsight_api_url`, `api_key`, `budget` (low/mid/high), `max_tokens`, `tags`, `recall_tags`, `mission`, `auto_recall`, `auto_retain`, `retain_async` (default `True`: retains are queued on the server, so a memory may not be recallable the instant `run()` returns; pass `False` to wait), `session_tag`, `enable_tools`, and more. Each retained turn gets a stable document id, so replaying a turn replaces its document instead of duplicating it. Process-wide defaults can be set with `configure(...)`.
 
 ## Self-Hosting
 
