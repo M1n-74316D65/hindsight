@@ -41,7 +41,9 @@ export function selectTools(
   const cwd = opts.cwd ?? process.cwd();
   const harness = opts.harness ?? cfg.harness;
   if (cfg.disabled) return [];
-  if (isLive(cfg, harness))
+  // The codebase survey (HINDSIGHT_DISABLE_HOOKS) is not a live session: it gets no thoughts, and it
+  // has to save its findings with hindsight_ingest_document, which the live tools leave out.
+  if (isLive(cfg, harness) && !process.env.HINDSIGHT_DISABLE_HOOKS)
     return buildLiveTools(client, {
       reflectTimeoutMs: cfg.reflectToolTimeoutMs,
       reflectBudget: cfg.reflectBudget,

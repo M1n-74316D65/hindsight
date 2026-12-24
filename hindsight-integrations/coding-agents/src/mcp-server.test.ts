@@ -79,6 +79,18 @@ describe("selectTools", () => {
     expect(JSON.parse(result.content[0].text)).toMatchObject({ harness: "codex" });
   });
 
+  // The survey's agent saves its findings with this tool; without it the run ended with nothing saved.
+  it("keeps the ingest tool for the codebase survey when autoInject is thoughts", () => {
+    const cfg = resolveConfig({ harness: "claude-code", autoInject: "thoughts" });
+    vi.stubEnv("HINDSIGHT_DISABLE_HOOKS", "1");
+    try {
+      const names = selectTools(cfg, stubClient, "b").map((t) => t.name);
+      expect(names).toContain("hindsight_ingest_document");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // #3590: selectTools built the tools WITHOUT the reflect settings, so hindsight_reflect fell
   // back to the client's hardcoded 120s deadline and reflectTimeoutMs was dead config.
   it("forwards the resolved reflect timeout and budget into hindsight_reflect", async () => {
