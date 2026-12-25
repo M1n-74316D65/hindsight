@@ -46,7 +46,7 @@ The pinned `ProjectionOp` union contains all five operations below; replay must 
 ## Public entry normalization
 
 - Message entries use `type: "message"`, `role`, and `content: [{type: "text", text: ...}]`. Keep completed user/assistant text; drop system/context messages, provisional (`generationStatus: "in_progress"`) entries, reasoning, notices, checkpoints, and other non-conversation variants.
-- Filter entries whose `sessionId` differs from the store's own `session_id`, which removes copied parent-session history. Apply the shared `stripInjectedMemory` wrapper removal before retaining text.
+- Filter entries whose `sessionId` differs from the store's own `session_id`. Also filter the pinned fork shape: inherited public entries are re-stamped with the new session id and carry `id: "imported-N"`, `source: "harness"`, and `turnId: null`. These are copied parent history, not new turns. Apply the shared `stripInjectedMemory` wrapper removal before retaining text.
 - Effect entries use `detail.toolName`, `detail.input`, and `state.status`/`state.output`. Completed effects become compact `toolTurn(toolName, input, failed)` actions; routine outputs are not retained as user text.
 - `ui.ask_user_question` completed output contains `state.output.structured_content.answers`, whose items have `question`, `answer`, and `isOther`; preserve each answer as a user turn formatted `<question>: <answer>`. `structured_content.cancelled: true` contributes no answer.
 - Compaction checkpoints use `type: "checkpoint"`, `kind: "compaction"`, and `generationStatus`. Only the latest completed checkpoint supplies the compaction id. The id is opaque: live projection and restored history do not share a safe prefix, so no prefix is used for detection.

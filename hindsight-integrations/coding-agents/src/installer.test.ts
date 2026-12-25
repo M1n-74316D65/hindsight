@@ -2794,8 +2794,12 @@ describe("MCP registrations name the calling harness", () => {
     const registrations = [
       ...filesUnder(ctx.home)
         // Vibe stages a real dist under the temporary home; the payload mentions its own filename
-        // but is not a registration. Config files remain in this sweep, including plugin mcp.json.
-        .filter((f) => !f.endsWith(join("dist", "mcp-server.js")))
+        // but is not a registration. The dist ownership manifest likewise lists mcp-server.js
+        // without registering it. Config files remain in this sweep, including plugin mcp.json.
+        .filter(
+          (f) =>
+            !f.endsWith(join("dist", "mcp-server.js")) && !f.endsWith(".hindsight-dist-files.json")
+        )
         .map((f) => readFileSync(f, "utf8"))
         // claude-code and qwen-code register through their host CLI instead of a file we write,
         // so their registration is the argv we handed the mock.
@@ -3595,6 +3599,56 @@ describe("Vibe native plugin installer", () => {
     }
   });
 
+  it("prunes recorded stale dist files on upgrade while preserving foreign files", () => {
+    const v1 = ctxWithVibePackage("v1");
+    writeFileSync(join(v1.dist, "old-only.js"), "// old only\n");
+    expect(run(["install", "vibe"], v1)).toBe(0);
+    const root = vibePluginRoot(v1);
+    writeFileSync(join(root, "dist", "foreign.txt"), "foreign dist\n");
+
+    const v2 = { ...ctxWithVibePackage("v2"), home: v1.home };
+    writeFileSync(join(v2.dist, "new-only.js"), "// new only\n");
+    expect(run(["install", "vibe"], v2)).toBe(0);
+    expect(existsSync(join(root, "dist", "old-only.js"))).toBe(false);
+    expect(existsSync(join(root, "dist", "new-only.js"))).toBe(true);
+    expect(readFileSync(join(root, "dist", "foreign.txt"), "utf8")).toBe("foreign dist\n");
+
+    expect(run(["uninstall", "vibe"], v2)).toBe(0);
+    expect(existsSync(join(root, "dist", "new-only.js"))).toBe(false);
+    expect(readFileSync(join(root, "dist", "foreign.txt"), "utf8")).toBe("foreign dist\n");
+  });
+
+  it("uninstalls dist files recorded by an older plugin from a newer package", () => {
+    const v1 = ctxWithVibePackage("v1");
+    writeFileSync(join(v1.dist, "old-only.js"), "// old only\n");
+    expect(run(["install", "vibe"], v1)).toBe(0);
+    const root = vibePluginRoot(v1);
+    writeFileSync(join(root, "dist", "foreign.txt"), "foreign dist\n");
+
+    const v2 = { ...ctxWithVibePackage("v2"), home: v1.home };
+    expect(run(["uninstall", "vibe"], v2)).toBe(0);
+    expect(existsSync(join(root, "dist", "old-only.js"))).toBe(false);
+    expect(existsSync(join(root, "dist", "vibe-hook.js"))).toBe(false);
+    expect(readFileSync(join(root, "dist", "foreign.txt"), "utf8")).toBe("foreign dist\n");
+  });
+
+  it("refuses unsafe recorded dist paths before uninstall writes", () => {
+    const ctx = ctxWithVibePackage();
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    const root = vibePluginRoot(ctx);
+    const outside = join(root, "..", "outside.txt");
+    writeFileSync(outside, "must survive\n");
+    writeJsonAt(join(root, ".hindsight-dist-files.json"), {
+      version: 1,
+      files: ["../outside.txt"],
+    });
+
+    expect(run(["uninstall", "vibe"], ctx)).toBe(1);
+    expect(readFileSync(outside, "utf8")).toBe("must survive\n");
+    expect(existsSync(join(root, "dist", "vibe-hook.js"))).toBe(true);
+    expect(existsSync(`${root}.hindsight-backup`)).toBe(false);
+  });
+
   it("preserves foreign hook blocks through install and uninstall", () => {
     const ctx = ctxWithVibePackage();
     const root = seedLegacyPlugin(ctx);
@@ -3618,6 +3672,63 @@ describe("Vibe native plugin installer", () => {
     expect(remaining).not.toContain("hindsight-vibe");
     expect(remaining).not.toContain("vibe-stop-adapter");
     expect(parseToml(remaining).hooks).toHaveLength(1);
+  });
+
+  it("preserves valid non-canonical foreign hook headers through install and uninstall", () => {
+    const ctx = ctxWithVibePackage();
+    const root = seedLegacyPlugin(ctx);
+    const path = join(root, "ai.mistral.vibe", "hooks.toml");
+    const foreign =
+      "[[ hooks ]]\n" +
+      'name = "foreign-spaced"\n' +
+      'type = "pre_agent"\n' +
+      'command = "node /foreign/spaced.js"\n' +
+      "timeout = 12\n" +
+      '\n[["hooks"]]\n' +
+      'name = "foreign-quoted"\n' +
+      'type = "post_agent"\n' +
+      'command = "node /foreign/quoted.js"\n' +
+      "timeout = 13\n";
+    writeFileSync(path, `${readFileSync(path, "utf8")}\n${foreign}`);
+
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    const installed = readFileSync(path, "utf8");
+    expect(installed).toContain("[[ hooks ]]");
+    expect(installed).toContain('[["hooks"]]');
+    const installedHooks = parseToml(installed) as { hooks: Record<string, unknown>[] };
+    expect(installedHooks.hooks.map((hook) => hook.name)).toEqual([
+      "foreign-spaced",
+      "foreign-quoted",
+      "hindsight-vibe-sessionstart",
+      "hindsight-vibe-prompt",
+      "hindsight-vibe-retain",
+    ]);
+
+    expect(run(["uninstall", "vibe"], ctx)).toBe(0);
+    const remaining = readFileSync(path, "utf8");
+    const remainingHooks = parseToml(remaining) as { hooks: Record<string, unknown>[] };
+    expect(remainingHooks.hooks.map((hook) => hook.name)).toEqual([
+      "foreign-spaced",
+      "foreign-quoted",
+    ]);
+  });
+
+  it("refuses an ambiguous valid hook header before any write", () => {
+    const ctx = ctxWithVibePackage();
+    const root = seedLegacyPlugin(ctx);
+    const path = join(root, "ai.mistral.vibe", "hooks.toml");
+    const foreign =
+      '[[ "ho\\u006fks" ]]\n' +
+      'name = "foreign-escaped"\n' +
+      'type = "pre_agent"\n' +
+      'command = "node /foreign/escaped.js"\n' +
+      "timeout = 12\n";
+    writeFileSync(path, `${readFileSync(path, "utf8")}\n${foreign}`);
+    const before = readFileSync(path, "utf8");
+
+    expect(run(["install", "vibe"], ctx)).toBe(1);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(existsSync(`${root}.hindsight-backup`)).toBe(false);
   });
 
   it("refuses to overwrite a foreign MCP server that owns the configured name", () => {

@@ -2652,6 +2652,41 @@ function writeVibeJson(path: string, value: unknown): void {
   writeVibeFile(path, JSON.stringify(value, null, 2) + "\n");
 }
 
+const VIBE_DIST_MANIFEST = ".hindsight-dist-files.json";
+
+/** Files the last Vibe install copied, so a newer package can prune only its own stale output. */
+function readVibeDistFiles(root: string): string[] {
+  const path = join(root, VIBE_DIST_MANIFEST);
+  if (!existsSync(path)) return [];
+  const parsed = readVibeJson(path);
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.files)) {
+    throw new Error(`${path} is malformed`);
+  }
+  const files = parsed.files as unknown[];
+  for (const file of files) {
+    if (typeof file !== "string" || !file || file.includes("\0")) {
+      throw new Error(`${path} contains an invalid file name`);
+    }
+    const parts = file.split(/[\\/]/);
+    if (
+      file.startsWith("/") ||
+      file.startsWith("\\") ||
+      /^[A-Za-z]:([\\/]|$)/.test(file) ||
+      parts.some((part) => !part || part === "." || part === "..")
+    ) {
+      throw new Error(`${path} contains an unsafe file path`);
+    }
+  }
+  return [...new Set(files as string[])].sort();
+}
+
+function writeVibeDistFiles(root: string, files: string[]): void {
+  writeVibeJson(join(root, VIBE_DIST_MANIFEST), {
+    version: 1,
+    files: [...new Set(files)].sort(),
+  });
+}
+
 /** Relative file names below a package directory, used to copy and later remove only files the
  *  current package actually owns. Unknown files in the plugin are deliberately not enumerated. */
 function vibeFilesUnder(root: string, dir = root): string[] {
@@ -2785,7 +2820,17 @@ function mergeVibeHooks(existing: string | undefined, native: string | null): st
   if (Object.keys(parsed).some((key) => key !== "hooks")) return null;
   if (parsed.hooks !== undefined && !Array.isArray(parsed.hooks)) return null;
 
-  const headers = [...existing.matchAll(/^[\t ]*\[\[hooks\]\][\t ]*(?:#[^\r\n]*)?\r?$/gm)];
+  const headers = [
+    ...existing.matchAll(
+      /^[\t ]*\[\[[\t ]*(?:"hooks"|'hooks'|hooks)[\t ]*\]\][\t ]*(?:#[^\r\n]*)?\r?$/gm
+    ),
+  ];
+  // Text boundaries and parsed structure must agree. A valid header this merger does not recognize
+  // is a no-write refusal, never a reason to drop the chunk containing a foreign hook.
+  const hookCount = Array.isArray(parsed.hooks) ? parsed.hooks.length : 0;
+  if (hookCount !== headers.length || (parsed.hooks !== undefined && headers.length === 0)) {
+    return null;
+  }
   const kept = [headers.length ? existing.slice(0, headers[0].index ?? 0) : existing];
   for (let i = 0; i < headers.length; i++) {
     const start = headers[i].index ?? 0;
@@ -2793,8 +2838,9 @@ function mergeVibeHooks(existing: string | undefined, native: string | null): st
     const text = existing.slice(start, end);
     try {
       const block = parseToml(text) as Record<string, any>;
-      const hook = Array.isArray(block.hooks) ? block.hooks[0] : undefined;
-      if (isVibeHookBlock(hook)) continue;
+      const blockHooks = Array.isArray(block.hooks) ? block.hooks : [];
+      if (blockHooks.length !== 1) return null;
+      if (isVibeHookBlock(blockHooks[0])) continue;
     } catch {
       return null;
     }
@@ -2840,10 +2886,12 @@ function installVibePlugin(c: InstallCtx): boolean {
       vibeNativeHooks()
     );
     if (hooks === null) throw new Error(`${hooksPath} has an unsupported or malformed shape`);
+    const previousDistFiles = readVibeDistFiles(root);
+    const nextDistFiles = vibeFilesUnder(c.dist);
 
     backupVibePlugin(c, root);
-    // Merge rather than replace: the staged dist is authoritative for our files, while foreign
-    // files beside them survive both install and uninstall.
+    // Copy the current package, then prune only stale files the previous install recorded as ours.
+    // Foreign files beside them survive both install and uninstall.
     cpSync(c.dist, join(root, "dist"), { recursive: true });
     writeVibeJson(manifestPath, manifest);
     writeVibeJson(mcpPath, mcp);
@@ -2853,6 +2901,12 @@ function installVibePlugin(c: InstallCtx): boolean {
     }
     // The old local adapter is removed only after the backup and every native write succeeded.
     rmSync(join(root, "hooks", "vibe-stop-adapter.js"), { force: true });
+    const nextDistFileSet = new Set(nextDistFiles);
+    for (const rel of previousDistFiles) {
+      if (!nextDistFileSet.has(rel)) removeVibeFile(root, join("dist", rel));
+    }
+    // Write the new ownership record last: a failed prune remains retryable from the old record.
+    writeVibeDistFiles(root, nextDistFiles);
     c.log?.(`vibe: plugin installed at ${root}`);
     return true;
   } catch (error) {
@@ -2876,6 +2930,7 @@ function uninstallVibePlugin(c: InstallCtx): boolean {
       null
     );
     if (hooks === null) throw new Error(`${hooksPath} has an unsupported or malformed shape`);
+    const recordedDistFiles = readVibeDistFiles(root);
 
     backupVibePlugin(c, root);
     if (isPlainObject(mcp.mcpServers) && dropOurMcp(mcp.mcpServers)) {
@@ -2889,7 +2944,7 @@ function uninstallVibePlugin(c: InstallCtx): boolean {
     for (const rel of ["plugin.json", "hooks/vibe-stop-adapter.js"]) {
       removeVibeFile(root, rel);
     }
-    const distFiles = new Set(vibeFilesUnder(c.dist));
+    const distFiles = new Set([...vibeFilesUnder(c.dist), ...recordedDistFiles]);
     for (const file of [
       "installer.js",
       "vibe-hook.js",
@@ -2905,6 +2960,7 @@ function uninstallVibePlugin(c: InstallCtx): boolean {
       files.add("SKILL.md");
       for (const rel of files) removeVibeFile(root, join("skills", name, rel));
     }
+    removeVibeFile(root, VIBE_DIST_MANIFEST);
     c.log?.(`vibe: plugin uninstalled from ${root}`);
     return true;
   } catch (error) {

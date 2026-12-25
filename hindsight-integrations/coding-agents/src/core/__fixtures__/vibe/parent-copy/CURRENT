@@ -1,1 +1,1 @@
-{"generation":"0000000000000001","manifest_sha256":"63b86a98defb5594b98987e22e6d5406fcc9ca56e29e1b76291dd0b06c566c94","session_id":"session-fixture","snapshot_sequence":1,"store_format":"mistral.vibe.unified-session-store/v1","store_format_minor":10}
+{"generation":"0000000000000001","manifest_sha256":"6426d2792757fdb8bd742171ea83297288b388af108466ebda2d4a4a9e3e071a","session_id":"session-fixture","snapshot_sequence":1,"store_format":"mistral.vibe.unified-session-store/v1","store_format_minor":10}

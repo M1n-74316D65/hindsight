@@ -71,6 +71,9 @@ export interface HookSpec {
   parse(event: Record<string, unknown>): HookEventFields;
   /** Optional event gate, evaluated before config loading: false makes the hook a silent no-op. */
   accept?(event: Record<string, unknown>): boolean;
+  /** Host-specific work that must wait until the nonempty-prompt, global-disabled, and per-bank
+   *  opt-out gates have all passed. Parse stays a pure payload adapter. */
+  onEnabled?(event: Record<string, unknown>): void;
   /** Some hosts execute hook commands from their global config directory. Those hosts must provide
    * a workspace path in the event; falling back to process.cwd() would create a bank for config. */
   requireCwd?: boolean;
@@ -547,6 +550,9 @@ export async function runHook(
     );
     return;
   }
+  // Vibe's compaction poll reads the store and resets cache state; it must not run for a disabled
+  // bank or an empty context-only event, so it waits until every gate above has passed.
+  spec.onEnabled?.(ev);
   // The live session on a session: the request goes to the session at once, so its heads-up
   // check starts while the agent reads its first files rather than at its first tool call; and a
   // note still waiting (written after the last tool call of the previous turn) goes out with it.

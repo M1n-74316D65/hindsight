@@ -446,6 +446,49 @@ function readLogCheckpoint(root: string, sessionId: string, record: JournalRecor
   return projection.descriptor.chunks.flatMap((digest) => readChunk(root, digest));
 }
 
+function newestLogPath(root: string): string {
+  let names: string[];
+  try {
+    names = readdirSync(join(root, "logs"));
+  } catch {
+    fail("missing_log");
+  }
+  const selected = names
+    .flatMap((name) => {
+      const match = LOG_FILE_RE.exec(name);
+      return match ? [{ name, firstSequence: match[1], logId: match[2] }] : [];
+    })
+    .sort(
+      (a, b) => a.firstSequence.localeCompare(b.firstSequence) || a.logId.localeCompare(b.logId)
+    )
+    .at(-1);
+  if (!selected) fail("missing_log");
+  return join(root, "logs", selected.name);
+}
+
+function readLogLines(path: string): { lines: LogLine[]; size: number; mtimeMs: number } {
+  let data: Buffer;
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
+    data = readFileSync(path);
+  } catch {
+    fail("missing_log");
+  }
+  const committedEnd = data.lastIndexOf(0x0a) + 1;
+  const lines: LogLine[] = [];
+  let start = 0;
+  for (let index = 0; index < committedEnd; index += 1) {
+    if (data[index] !== 0x0a) continue;
+    lines.push({ offset: start, raw: data.subarray(start, index) });
+    start = index + 1;
+  }
+  return { lines, size, mtimeMs };
+}
+
 function readLog(
   root: string,
   currentValue?: unknown
@@ -466,38 +509,8 @@ function readLog(
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(current.session_id)) fail("invalid_current");
   const sessionId = current.session_id;
 
-  let names: string[];
-  try {
-    names = readdirSync(join(root, "logs"));
-  } catch {
-    fail("missing_log");
-  }
-  const logs = names
-    .flatMap((name) => {
-      const match = LOG_FILE_RE.exec(name);
-      return match ? [{ name, firstSequence: match[1], logId: match[2] }] : [];
-    })
-    .sort(
-      (a, b) => a.firstSequence.localeCompare(b.firstSequence) || a.logId.localeCompare(b.logId)
-    );
-  const selected = logs.at(-1);
-  if (!selected) fail("missing_log");
-  const path = join(root, "logs", selected.name);
-  let data: Buffer;
-  try {
-    data = readFileSync(path);
-  } catch {
-    fail("missing_log");
-  }
-
-  const committedEnd = data.lastIndexOf(0x0a) + 1;
-  const lines: LogLine[] = [];
-  let start = 0;
-  for (let index = 0; index < committedEnd; index += 1) {
-    if (data[index] !== 0x0a) continue;
-    lines.push({ offset: start, raw: data.subarray(start, index) });
-    start = index + 1;
-  }
+  const path = newestLogPath(root);
+  const { lines } = readLogLines(path);
 
   let newerSequence: number | null = null;
   const suffix: JournalRecord[] = [];
@@ -546,10 +559,23 @@ function questionTurns(entry: JsonObject): TransportTurn[] {
   return turns;
 }
 
+function isCopiedParentEntry(entry: JsonObject, sessionId: string): boolean {
+  if (typeof entry.sessionId === "string" && entry.sessionId !== sessionId) return true;
+  // A fork writes a new store and re-stamps inherited public entries with its own session id.
+  // The pinned writer marks those copies imported-N, source=harness, turnId=null; new turns keep
+  // their host turn id, so sessionId alone cannot identify this second copy shape.
+  return (
+    entry.source === "harness" &&
+    entry.turnId === null &&
+    typeof entry.id === "string" &&
+    /^imported-\d+$/.test(entry.id)
+  );
+}
+
 function normalizeEntries(entries: JsonObject[], sessionId: string): TransportTurn[] {
   const turns: TransportTurn[] = [];
   for (const entry of entries) {
-    if (typeof entry.sessionId === "string" && entry.sessionId !== sessionId) continue;
+    if (isCopiedParentEntry(entry, sessionId)) continue;
     if (entry.generationStatus !== "completed") continue;
     if (entry.type === "message") {
       if (entry.role !== "user" && entry.role !== "assistant") continue;
@@ -614,13 +640,23 @@ type CompactionMetadata = {
   cacheKey: string;
 };
 
+type LogCompactionMetadata = {
+  root: string;
+  sessionId: string;
+  path: string;
+  lines: LogLine[];
+  cacheKey: string;
+};
+
 type CompactionTail = { entries: JsonObject[]; complete: boolean };
 
 const COMPACTION_TAIL_ENTRY_LIMIT = 500;
 const compactionCache = new Map<string, { key: string; id: string | undefined }>();
 
-function readCompactionMetadata(root: string): CompactionMetadata {
-  const currentDocument = readDocument(join(root, "CURRENT"));
+function readCompactionMetadata(
+  root: string,
+  currentDocument: ReturnType<typeof readDocument> = readDocument(join(root, "CURRENT"))
+): CompactionMetadata {
   const current = currentDocument.value;
   if (!isObject(current) || current.store_format !== STORE_FORMAT) fail("unsupported_store_format");
   const minor = current.store_format_minor ?? 1;
@@ -666,6 +702,38 @@ function readCompactionMetadata(root: string): CompactionMetadata {
     manifest,
     generationDirectory,
     cacheKey: JSON.stringify([currentDocument.body.toString("utf8"), journal.path, size, mtimeMs]),
+  };
+}
+
+function readLogCompactionMetadata(
+  root: string,
+  currentDocument: ReturnType<typeof readDocument>
+): LogCompactionMetadata {
+  const current = currentDocument.value;
+  if (!isObject(current) || current.store_format !== STORE_FORMAT) fail("unsupported_store_format");
+  const minor = current.store_format_minor;
+  if (
+    typeof minor !== "number" ||
+    !Number.isInteger(minor) ||
+    minor < 12 ||
+    minor > READABLE_STORE_FORMAT_MINOR
+  ) {
+    fail("unsupported_store_minor");
+  }
+  if (current.layout !== "log" || typeof current.session_id !== "string") {
+    fail("invalid_current");
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(current.session_id)) {
+    fail("invalid_current");
+  }
+  const path = newestLogPath(root);
+  const { lines, size, mtimeMs } = readLogLines(path);
+  return {
+    root,
+    sessionId: current.session_id,
+    path,
+    lines,
+    cacheKey: JSON.stringify([currentDocument.body.toString("utf8"), path, size, mtimeMs]),
   };
 }
 
@@ -751,37 +819,38 @@ function foldCompactionTail(
   return { entries: result, complete };
 }
 
-function readCompactionIdTail(metadata: CompactionMetadata): string | undefined {
-  const projection = readDescriptor(
-    metadata.generationDirectory,
-    metadata.manifest.projection_state
-  );
+function readCompactionIdFromProjection(
+  root: string,
+  sessionId: string,
+  snapshotSequence: unknown,
+  projection: ReturnType<typeof readDescriptor>,
+  journal: JournalRecord[]
+): string | undefined {
   if (!isObject(projection.value)) fail("invalid_projection");
   if (
-    projection.value.session_id !== metadata.sessionId ||
-    projection.value.snapshot_sequence !== metadata.manifest.snapshot_sequence
+    projection.value.session_id !== sessionId ||
+    projection.value.snapshot_sequence !== snapshotSequence
   ) {
     fail("invalid_projection");
   }
   const inlineEntries = projectionEntries(projection.value);
-  const journal = readJournal(metadata.root, metadata.manifest.recovery_journal_segment);
   const chunks = projection.descriptor.chunks;
   if (chunks === undefined) {
     const folded = foldCompactionTail(inlineEntries, journal, false);
     if (folded === null) fail("invalid_projection_operation");
-    return latestCompactionId(folded.entries, metadata.sessionId);
+    return latestCompactionId(folded.entries, sessionId);
   }
   if (inlineEntries.length !== 0) fail("invalid_projection_envelope");
 
   let tail: JsonObject[] = [];
   for (let index = chunks.length - 1; index >= 0; index -= 1) {
-    tail = [...readChunk(metadata.root, chunks[index]), ...tail];
+    tail = [...readChunk(root, chunks[index]), ...tail];
     const hasUnread = index > 0;
     const folded = foldCompactionTail(tail, journal, hasUnread);
     if (folded === null) {
       if (!hasUnread) fail("invalid_projection_operation");
     } else {
-      const id = latestCompactionId(folded.entries, metadata.sessionId);
+      const id = latestCompactionId(folded.entries, sessionId);
       if (id !== undefined) return id;
       if (folded.complete || !hasUnread) return undefined;
     }
@@ -793,15 +862,71 @@ function readCompactionIdTail(metadata: CompactionMetadata): string | undefined 
   return undefined;
 }
 
+function readCompactionIdTail(metadata: CompactionMetadata): string | undefined {
+  const projection = readDescriptor(
+    metadata.generationDirectory,
+    metadata.manifest.projection_state
+  );
+  const journal = readJournal(metadata.root, metadata.manifest.recovery_journal_segment);
+  return readCompactionIdFromProjection(
+    metadata.root,
+    metadata.sessionId,
+    metadata.manifest.snapshot_sequence,
+    projection,
+    journal
+  );
+}
+
+function readLogCompactionIdTail(metadata: LogCompactionMetadata): string | undefined {
+  let newerSequence: number | null = null;
+  const suffix: JournalRecord[] = [];
+  for (let index = metadata.lines.length - 1; index >= 0; index -= 1) {
+    const record = parseLogRecord(metadata.lines[index]);
+    if (record === null) continue;
+    if (newerSequence !== null && record.sequence !== newerSequence - 1) fail("sequence_gap");
+    newerSequence = record.sequence;
+    if (record.type === "log_header") fail("missing_checkpoint");
+    if (record.type === "checkpoint") {
+      const projection = readDescriptor(
+        join(metadata.root, "documents"),
+        nestedObject(record, "payload").projection_state
+      );
+      return readCompactionIdFromProjection(
+        metadata.root,
+        metadata.sessionId,
+        record.sequence,
+        projection,
+        suffix.reverse()
+      );
+    }
+    if (record.type !== "turn") suffix.push(record);
+  }
+  fail("missing_checkpoint");
+}
+
+function cachedCompactionId(
+  path: string,
+  cacheKey: string,
+  read: () => string | undefined
+): string | undefined {
+  const cached = compactionCache.get(path);
+  if (cached?.key === cacheKey) return cached.id;
+  const id = read();
+  compactionCache.set(path, { key: cacheKey, id });
+  return id;
+}
+
 export function readVibeCompactionId(path: string | undefined): string | undefined {
   if (!path) return undefined;
   try {
-    const metadata = readCompactionMetadata(path);
-    const cached = compactionCache.get(path);
-    if (cached?.key === metadata.cacheKey) return cached.id;
-    const id = readCompactionIdTail(metadata);
-    compactionCache.set(path, { key: metadata.cacheKey, id });
-    return id;
+    const currentDocument = readDocument(join(path, "CURRENT"));
+    const current = currentDocument.value;
+    if (isObject(current) && current.layout === "log") {
+      const metadata = readLogCompactionMetadata(path, currentDocument);
+      return cachedCompactionId(path, metadata.cacheKey, () => readLogCompactionIdTail(metadata));
+    }
+    const metadata = readCompactionMetadata(path, currentDocument);
+    return cachedCompactionId(path, metadata.cacheKey, () => readCompactionIdTail(metadata));
   } catch (error) {
     compactionCache.delete(path);
     failureResult(error);

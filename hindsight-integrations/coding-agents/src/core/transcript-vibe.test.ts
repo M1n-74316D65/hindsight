@@ -467,6 +467,67 @@ describe("Vibe append-only log reader", () => {
     expect(reader.readVibeTranscript(fixture("log-basic"))).toEqual(expectedTurns("log-basic"));
   });
 
+  it("uses the latest completed compaction checkpoint from a log store", async () => {
+    const reader = await loadReader();
+    expect(reader.readVibeCompactionId(fixture("log-basic"))).toBe("checkpoint:compaction:fixture");
+  });
+
+  it("polls only the newest log tail and applies later compaction appends", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      const path = logPath(root);
+      const lines = readFileSync(path, "utf8").trim().split("\n");
+      const checkpoint = JSON.parse(lines[1]) as {
+        payload: { projection_state: { chunks: string[] } };
+      };
+      const originalDigest = checkpoint.payload.projection_state.chunks[0];
+      const entries = JSON.parse(
+        readFileSync(join(root, "chunks", `${originalDigest}.json`), "utf8")
+      ) as Record<string, unknown>[];
+      const olderBody = canonicalJson(entries.slice(0, -2));
+      const newerBody = canonicalJson(entries.slice(-2));
+      const olderDigest = createHash("sha256").update(olderBody).digest("hex");
+      const newerDigest = createHash("sha256").update(newerBody).digest("hex");
+      const olderPath = join(root, "chunks", `${olderDigest}.json`);
+      writeFileSync(olderPath, Buffer.concat([olderBody, Buffer.from("\n")]));
+      writeFileSync(
+        join(root, "chunks", `${newerDigest}.json`),
+        Buffer.concat([newerBody, Buffer.from("\n")])
+      );
+      checkpoint.payload.projection_state.chunks = [olderDigest, newerDigest];
+      const completed = {
+        id: "newest-log-completed",
+        sessionId: "session-fixture",
+        type: "checkpoint",
+        kind: "compaction",
+        generationStatus: "completed",
+      };
+      writeFileSync(
+        path,
+        Buffer.concat([
+          Buffer.from(`${lines[0]}\n`),
+          journalRecord("checkpoint", checkpoint.payload, 2, null),
+          journalRecord(
+            "projection_delta",
+            {
+              watermark: 3,
+              delta: [{ op: "append_entry", entry: completed }],
+              session_api: null,
+            },
+            3,
+            null
+          ),
+        ])
+      );
+      writeFileSync(olderPath, "corrupt\n");
+
+      expect(reader.readVibeCompactionId(root)).toBe("newest-log-completed");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("selects only the newest plain log and ignores older or compressed logs", async () => {
     const reader = await loadReader();
     const root = copyFixture("log-basic");

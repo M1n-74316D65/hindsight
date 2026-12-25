@@ -1043,6 +1043,61 @@ vi.mock("./diag", async (orig) => ({
   readHookEvent: vi.fn(),
 }));
 
+describe("runHook post-gate callback", () => {
+  const event = {
+    prompt: "hello",
+    cwd: "/repo",
+    session_id: "s1",
+    transcript_path: "/session",
+  };
+  const spec = {
+    harness: "vibe",
+    parse: () => ({ prompt: "hello", cwd: root, sessionId: "s1" }),
+    onEnabled: vi.fn(),
+    emit: (context: string) => ({ context }),
+  };
+
+  beforeEach(() => {
+    spec.onEnabled.mockClear();
+    vi.mocked(readHookEvent).mockReturnValue(event);
+    vi.stubEnv("HINDSIGHT_AUTO_SEED", "false");
+    vi.stubEnv("HINDSIGHT_API_URL", "http://127.0.0.1:9");
+    vi.stubEnv("HINDSIGHT_BANK_ID", "hs-test-on-enabled");
+    vi.stubEnv("HINDSIGHT_AUTO_INJECT", "reflect");
+  });
+
+  it("runs onEnabled after the config and bank gates", async () => {
+    const client = makeClient();
+    const factory = vi.fn(() => client as never);
+    const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await runHook(spec, factory);
+    } finally {
+      write.mockRestore();
+    }
+    expect(spec.onEnabled).toHaveBeenCalledTimes(1);
+    expect(spec.onEnabled).toHaveBeenCalledWith(event);
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not run onEnabled when config disables memory", async () => {
+    vi.stubEnv("HINDSIGHT_DISABLED", "1");
+    const factory = vi.fn(() => makeClient() as never);
+    await runHook(spec, factory);
+    expect(spec.onEnabled).not.toHaveBeenCalled();
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("does not run onEnabled for an empty prompt", async () => {
+    vi.mocked(readHookEvent).mockReturnValue({ ...event, prompt: "" });
+    const emptySpec = { ...spec, parse: () => ({ prompt: "", cwd: root, sessionId: "s1" }) };
+    const factory = vi.fn(() => makeClient() as never);
+    await runHook(emptySpec, factory);
+    expect(spec.onEnabled).not.toHaveBeenCalled();
+    expect(factory).not.toHaveBeenCalled();
+  });
+});
+
 describe("runHook prompt cleaning (#6488)", () => {
   const spec = {
     harness: "hs-test-6488",

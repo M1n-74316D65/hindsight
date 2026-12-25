@@ -78,14 +78,19 @@ describe("HOOK_HARNESSES lifecycle contract", () => {
     });
 
     vibeCompaction.poll.mockClear();
-    expect(
-      vibe.prompt.parse({
-        prompt: "hello",
-        cwd: "/repo",
-        session_id: "s1",
-        transcript_path: "/session",
-      })
-    ).toEqual({ prompt: "hello", cwd: "/repo", sessionId: "s1" });
+    const promptEvent = {
+      prompt: "hello",
+      cwd: "/repo",
+      session_id: "s1",
+      transcript_path: "/session",
+    };
+    expect(vibe.prompt.parse(promptEvent)).toEqual({
+      prompt: "hello",
+      cwd: "/repo",
+      sessionId: "s1",
+    });
+    expect(vibeCompaction.poll).not.toHaveBeenCalled();
+    vibe.prompt.onEnabled?.(promptEvent);
     expect(vibeCompaction.poll).toHaveBeenCalledWith("s1", "/session");
     expect(vibe.prompt.sessionStartReachesModel).toBe(true);
     expect(vibe.prompt.emit("context", "visible")).toEqual({

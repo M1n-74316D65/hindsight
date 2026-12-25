@@ -430,13 +430,17 @@ export const HOOK_HARNESSES: Record<HookHarnessName, HookHarnessSpec> = {
       sessionStartReachesModel: true,
       parse: (ev) => {
         const sessionId = ev.session_id as string | undefined;
-        pollVibeCompaction(sessionId, ev.transcript_path as string | undefined);
         return {
           prompt: ev.prompt as string | undefined,
           cwd: ev.cwd as string | undefined,
           sessionId,
         };
       },
+      onEnabled: (ev) =>
+        pollVibeCompaction(
+          ev.session_id as string | undefined,
+          ev.transcript_path as string | undefined
+        ),
       emit: (context, notice) => ({
         ...(notice ? { system_message: notice } : {}),
         hook_specific_output: { additional_context: context },
