@@ -28,6 +28,31 @@ it.each(["", "not json", "42", "[1,2]", "null"])(
   }
 );
 
+it("returns terminal usage when a streaming client requests include_usage", async () => {
+  stub = await startStubModel();
+  const res = await fetch(`${localUrl(stub)}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({
+      model: "x",
+      messages: [{ role: "user", content: "marker-123" }],
+      stream: true,
+      stream_options: { include_usage: true },
+    }),
+  });
+  const text = await res.text();
+  const events = text
+    .split("\n\n")
+    .map((block) => block.match(/^data: (.*)$/m)?.[1])
+    .filter((data): data is string => Boolean(data && data !== "[DONE]"))
+    .map((data) => JSON.parse(data));
+  expect(events.at(-1)).toMatchObject({
+    object: "chat.completion.chunk",
+    choices: [],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+  });
+  expect(text.trim().endsWith("data: [DONE]")).toBe(true);
+});
+
 it("still echoes a normal chat-completions body", async () => {
   stub = await startStubModel();
   const res = await fetch(`${localUrl(stub)}/v1/chat/completions`, {

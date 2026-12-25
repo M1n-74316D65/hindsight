@@ -1,10 +1,20 @@
 import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appendLogLine } from "../core/log";
+import { ALL_HARNESS_SETUPS } from "./harnesses";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -147,5 +157,52 @@ describe("getRetainedConversation", () => {
     const failed = expect(result).rejects.toThrow("did not retain a conversation document");
     await vi.runAllTimersAsync();
     await failed;
+  });
+});
+
+describe("Vibe real-CLI setup", () => {
+  const setup = () => {
+    const found = ALL_HARNESS_SETUPS.find((candidate) => candidate.name === "vibe");
+    if (!found) throw new Error("Vibe is not registered in ALL_HARNESS_SETUPS");
+    return found;
+  };
+
+  it("uses only the isolated stub and never declares a subscription credential", () => {
+    const vibe = setup();
+    expect(vibe).toMatchObject({
+      name: "vibe",
+      hindsightHarness: "vibe",
+      installCommand: "hindsight-coding-agents install vibe",
+    });
+    expect(vibe.credentialPath).toBeUndefined();
+    expect(vibe.credentialTarget).toBeUndefined();
+    expect(vibe.command("QUESTION", {})).toEqual(["hindsight-vibe-e2e-exec", "QUESTION"]);
+    expect(vibe.stubModelEnv?.("http://stub.test:1234")).toEqual({
+      HINDSIGHT_STUB_BASE_URL: "http://stub.test:1234/v1",
+      HINDSIGHT_E2E_VIBE_API_KEY: "hindsight-e2e",
+      VIBE_AUTH_MECHANISM: "api_key",
+    });
+  });
+
+  it("ships the pinned uv image and an isolated OpenAI-compatible wrapper", () => {
+    const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+    const dockerfilePath = join(root, "e2e", "Dockerfile.vibe");
+    const wrapperPath = join(root, "e2e", "vibe-e2e-exec.sh");
+    expect(existsSync(dockerfilePath)).toBe(true);
+    expect(existsSync(wrapperPath)).toBe(true);
+    const dockerfile = readFileSync(dockerfilePath, "utf8");
+    const wrapper = readFileSync(wrapperPath, "utf8");
+    expect(dockerfile).toContain("ARG VERSION=3.2.8");
+    expect(dockerfile).toContain('uv tool install "mistral-vibe==${VERSION}"');
+    expect(dockerfile).toContain("vibe-e2e-exec.sh");
+    expect(wrapper).toContain("[[providers]]");
+    expect(wrapper).toContain('name = "llamacpp"');
+    expect(wrapper).toContain('api_style = "openai"');
+    expect(wrapper).toContain('api_key_env_var = "HINDSIGHT_E2E_VIBE_API_KEY"');
+    expect(wrapper).toContain("[[models]]");
+    expect(wrapper).toContain("enable_telemetry = false");
+    expect(wrapper).toContain("vibe --prompt");
+    expect(wrapper).not.toContain("hindsight-m1n.exe.xyz");
+    expect(wrapper).not.toContain("Casa - Dev");
   });
 });

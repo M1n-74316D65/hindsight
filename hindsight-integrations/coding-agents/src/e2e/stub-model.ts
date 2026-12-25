@@ -179,6 +179,18 @@ export async function startStubModel(): Promise<StubModel> {
             model: STUB_MODEL,
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
           });
+          const streamOptions = asRecord.stream_options as Record<string, unknown> | undefined;
+          if (streamOptions?.include_usage === true) {
+            // OpenAI's terminal usage chunk is required by strict clients (Vibe rejects a stream
+            // without it even when every content chunk and the finish reason arrived intact).
+            send(null, {
+              id: "chatcmpl-stub",
+              object: "chat.completion.chunk",
+              model: STUB_MODEL,
+              choices: [],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            });
+          }
           send(null, "[DONE]");
         }
         res.end();

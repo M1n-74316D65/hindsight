@@ -1,0 +1,11 @@
+FROM hindsight-coding-agents-e2e-base
+
+# Pin both uv and the CLI so the real-CLI lifecycle test exercises the same Vibe release as the
+# transcript reader. uv supplies its own Python; the base image needs no system Python.
+COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /uvx /usr/local/bin/
+ARG VERSION=3.2.8
+RUN uv tool install "mistral-vibe==${VERSION}" && command -v vibe
+
+ENV VIBE_HOME=/root/.vibe
+COPY vibe-e2e-exec.sh /usr/local/bin/hindsight-vibe-e2e-exec
+RUN chmod 755 /usr/local/bin/hindsight-vibe-e2e-exec

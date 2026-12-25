@@ -25,6 +25,7 @@ import { codexDockerSetup } from "./codex";
 import { dcodeDockerSetup } from "./dcode";
 import { factoryDroidDockerSetup } from "./droid";
 import { zcodeDockerSetup } from "./zcode";
+import { vibeDockerSetup } from "./vibe";
 
 const home = (...parts: string[]) => join(homedir(), ...parts);
 
@@ -358,6 +359,7 @@ export const dshDockerSetup: HarnessDockerSetup = {
 /** Every harness the unified Docker E2E can drive, in a stable order. */
 export const ALL_HARNESS_SETUPS: HarnessDockerSetup[] = [
   codexDockerSetup,
+  vibeDockerSetup,
   dcodeDockerSetup,
   opencodeDockerSetup,
   opencode2DockerSetup,

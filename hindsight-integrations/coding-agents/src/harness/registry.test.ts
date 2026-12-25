@@ -55,15 +55,7 @@ describe("HARNESS_NAMES", () => {
     // Tencent account. Both are covered by installer.test.ts and their transcript-reader tests.
     // Amp runs every turn through ampcode.com, so a container would need a signed-in Amp account;
     // its plugin is covered by amp-plugin.test.ts against a stand-in of the plugin API.
-    // Task 8 adds Vibe's real-CLI setup; the exemption is removed with that setup.
-    const exempt = new Set([
-      "antigravity-cli",
-      "traecode",
-      "workbuddy",
-      "codebuddy",
-      "amp",
-      "vibe",
-    ]);
+    const exempt = new Set(["antigravity-cli", "traecode", "workbuddy", "codebuddy", "amp"]);
     const root = fileURLToPath(new URL("../..", import.meta.url));
     const setups = new Set(ALL_HARNESS_SETUPS.map((setup) => setup.name));
     for (const name of HARNESS_NAMES.filter((n) => !exempt.has(n))) {
