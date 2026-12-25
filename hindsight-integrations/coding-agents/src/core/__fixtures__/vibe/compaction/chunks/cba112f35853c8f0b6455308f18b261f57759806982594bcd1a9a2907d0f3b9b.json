@@ -1,16 +1,1 @@
-[
-  {
-    "createdAt": 1,
-    "details": {},
-    "generationStatus": "in_progress",
-    "id": "checkpoint:compaction:progress",
-    "inputEntryId": null,
-    "kind": "compaction",
-    "message": "Context compacted",
-    "relatedEntryId": null,
-    "sessionId": "session-fixture",
-    "turnId": "turn-1",
-    "type": "checkpoint",
-    "updatedAt": 1
-  }
-]
+[{"createdAt":1,"details":{},"generationStatus":"in_progress","id":"checkpoint:compaction:progress","inputEntryId":null,"kind":"compaction","message":"Context compacted","relatedEntryId":null,"sessionId":"session-fixture","turnId":"turn-1","type":"checkpoint","updatedAt":1}]
