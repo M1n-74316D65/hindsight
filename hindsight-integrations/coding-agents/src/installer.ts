@@ -31,17 +31,19 @@ import {
   mkdtempSync,
   readFileSync,
   readSync,
+  readdirSync,
   realpathSync,
   rmSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { applyEdits, modify } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
-import { HOOK_HARNESSES, type HookHarnessName } from "./harness/hook-lifecycle";
+import { HOOK_HARNESSES, type HookHarnessName, type HookLifecycle } from "./harness/hook-lifecycle";
 import { deriveBankIdOrSkip } from "./core/bank";
 import { isEntryPoint } from "./core/entry-point";
 import {
@@ -2617,6 +2619,311 @@ const codebuddy = genieInstaller("codebuddy", ".codebuddy", (home) => [
   join(home, ".codebuddy.json"),
 ]);
 
+// ── Mistral Vibe: a self-contained plugin with its own staged dist ──────────────
+
+const vibePluginRoot = (c: InstallCtx): string =>
+  join(c.home, ".vibe", "plugins", "hindsight-coding-agents");
+
+const VIBE_HOOK_NAMES: Record<HookLifecycle, string> = {
+  sessionStart: "hindsight-vibe-sessionstart",
+  prompt: "hindsight-vibe-prompt",
+  stop: "hindsight-vibe-retain",
+};
+const VIBE_NATIVE_HOOK_NAMES = new Set<string>(Object.values(VIBE_HOOK_NAMES));
+
+/** Strict reads for plugin files: unlike a host's optional config, a malformed existing plugin
+ *  file must never be replaced with a fresh object that silently drops the user's content. */
+function readVibeJson(path: string): Record<string, any> | null {
+  if (!existsSync(path)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeVibeFile(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function writeVibeJson(path: string, value: unknown): void {
+  writeVibeFile(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+/** Relative file names below a package directory, used to copy and later remove only files the
+ *  current package actually owns. Unknown files in the plugin are deliberately not enumerated. */
+function vibeFilesUnder(root: string, dir = root): string[] {
+  if (!existsSync(root)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .flatMap((entry) => {
+      const path = join(dir, entry.name);
+      return entry.isDirectory() ? vibeFilesUnder(root, path) : [relative(root, path)];
+    })
+    .sort();
+}
+
+function removeVibeFile(root: string, rel: string): void {
+  const path = join(root, rel);
+  rmSync(path, { force: true });
+  let dir = dirname(path);
+  while (dir !== root && !relative(root, dir).startsWith("..")) {
+    try {
+      rmdirSync(dir);
+    } catch {
+      break; // a foreign file or subdirectory keeps this directory alive
+    }
+    dir = dirname(dir);
+  }
+  try {
+    rmdirSync(root);
+  } catch {
+    // The plugin root is shared with foreign files and the separate backup is never inside it.
+  }
+}
+
+function backupVibePlugin(c: InstallCtx, root: string): void {
+  const backup = `${root}.hindsight-backup`;
+  if (!existsSync(root) || existsSync(backup)) return;
+  cpSync(root, backup, { recursive: true });
+  c.log?.(`vibe: existing plugin backed up at ${backup}`);
+}
+
+function vibeManifest(c: InstallCtx, existing: Record<string, any>): Record<string, any> {
+  const pkg = readVibeJson(join(c.pkgRoot, "package.json"));
+  if (!pkg || typeof pkg.version !== "string") {
+    throw new Error(`cannot read the package version at ${join(c.pkgRoot, "package.json")}`);
+  }
+  const extensions = existing.extensions ?? {};
+  if (!isPlainObject(extensions)) throw new Error("plugin.json extensions must be an object");
+  const currentVibe = extensions["ai.mistral.vibe"];
+  if (currentVibe !== undefined && !isPlainObject(currentVibe)) {
+    throw new Error("plugin.json ai.mistral.vibe extension must be an object");
+  }
+  return {
+    ...existing,
+    $schema: existing.$schema ?? "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+    name: "hindsight-coding-agents",
+    version: pkg.version,
+    description:
+      existing.description ??
+      "Long-term project memory for coding agents, backed by a Hindsight server",
+    author: existing.author ?? { name: "Vectorize", url: "https://vectorize.io" },
+    homepage: existing.homepage ?? "https://hindsight.vectorize.io/sdks/integrations/coding-agents",
+    repository: existing.repository ?? "https://github.com/vectorize-io/hindsight",
+    license: existing.license ?? "MIT",
+    keywords: existing.keywords ?? ["memory", "hindsight", "knowledge-base"],
+    extensions: {
+      ...extensions,
+      "ai.mistral.vibe": {
+        ...(isPlainObject(currentVibe) ? currentVibe : {}),
+        schemaVersion: 1,
+        displayName: "Hindsight Coding Agents",
+      },
+    },
+  };
+}
+
+function vibeMcpConfig(c: InstallCtx, existing: Record<string, any>): Record<string, any> {
+  const servers = existing.mcpServers;
+  if (servers !== undefined && !isPlainObject(servers)) {
+    throw new Error("mcp.json mcpServers must be an object");
+  }
+  return {
+    ...existing,
+    $schema: existing.$schema ?? "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+    mcpServers: putOurMcp(c, servers, {
+      type: "stdio",
+      command: "node",
+      args: ["${PLUGIN_ROOT}/dist/mcp-server.js"],
+      env: { HINDSIGHT_MCP_HARNESS: "vibe" },
+      cwd: "./",
+    }),
+  };
+}
+
+/** Generate the three native blocks from the same lifecycle declaration the binaries use. */
+function vibeNativeHooks(): string {
+  return (Object.keys(VIBE_HOOK_NAMES) as HookLifecycle[])
+    .map((lifecycle) => {
+      const hook = HOOK_HARNESSES.vibe.install[lifecycle];
+      const lines = [
+        "[[hooks]]",
+        `name = ${JSON.stringify(VIBE_HOOK_NAMES[lifecycle])}`,
+        `type = ${JSON.stringify(hook.event)}`,
+      ];
+      if (hook.match) lines.push(`match = ${JSON.stringify(hook.match)}`);
+      lines.push(
+        `command = ${JSON.stringify(`node "$PLUGIN_ROOT/dist/${hook.entry}"`)}`,
+        `timeout = ${hook.timeout}`
+      );
+      return lines.join("\n") + "\n";
+    })
+    .join("\n");
+}
+
+function isVibeHookBlock(hook: unknown): boolean {
+  if (!isPlainObject(hook)) return false;
+  if (typeof hook.name === "string" && VIBE_NATIVE_HOOK_NAMES.has(hook.name)) return true;
+  return typeof hook.command === "string" && hook.command.includes("vibe-stop-adapter.js");
+}
+
+/**
+ * Merge hook array-of-table blocks without round-tripping foreign TOML through a serializer.
+ * Files containing anything besides comments and [[hooks]] blocks are refused rather than
+ * risking a foreign table. `native === null` is uninstall; a string is the canonical install.
+ */
+function mergeVibeHooks(existing: string | undefined, native: string | null): string | null {
+  if (existing === undefined) return native ?? "";
+  let parsed: Record<string, any>;
+  try {
+    parsed = parseToml(existing) as Record<string, any>;
+  } catch {
+    return null;
+  }
+  if (Object.keys(parsed).some((key) => key !== "hooks")) return null;
+  if (parsed.hooks !== undefined && !Array.isArray(parsed.hooks)) return null;
+
+  const headers = [...existing.matchAll(/^[\t ]*\[\[hooks\]\][\t ]*(?:#[^\r\n]*)?\r?$/gm)];
+  const kept = [headers.length ? existing.slice(0, headers[0].index ?? 0) : existing];
+  for (let i = 0; i < headers.length; i++) {
+    const start = headers[i].index ?? 0;
+    const end = headers[i + 1]?.index ?? existing.length;
+    const text = existing.slice(start, end);
+    try {
+      const block = parseToml(text) as Record<string, any>;
+      const hook = Array.isArray(block.hooks) ? block.hooks[0] : undefined;
+      if (isVibeHookBlock(hook)) continue;
+    } catch {
+      return null;
+    }
+    kept.push(text);
+  }
+  const base = kept.join("").trimEnd();
+  if (native === null) return base ? `${base}\n` : "";
+  return `${base ? `${base}\n\n` : ""}${native}`;
+}
+
+function installVibePlugin(c: InstallCtx): boolean {
+  const root = vibePluginRoot(c);
+  const manifestPath = join(root, "plugin.json");
+  const mcpPath = join(root, "mcp.json");
+  const hooksPath = join(root, "ai.mistral.vibe", "hooks.toml");
+  try {
+    for (const file of [
+      "installer.js",
+      "vibe-hook.js",
+      "vibe-sessionstart-hook.js",
+      "vibe-stop-hook.js",
+      "mcp-server.js",
+    ]) {
+      if (!existsSync(join(c.dist, file))) {
+        throw new Error(`staged runtime is missing dist/${file}; build the package first`);
+      }
+    }
+    for (const name of SKILL_NAMES) {
+      if (!existsSync(join(c.pkgRoot, "skill", name, "SKILL.md"))) {
+        throw new Error(`packaged skill ${name} is missing; build the skills first`);
+      }
+    }
+
+    // Parse and render everything before the backup or first write. A bad existing file therefore
+    // leaves the plugin byte-for-byte untouched.
+    const oldManifest = readVibeJson(manifestPath);
+    const oldMcp = readVibeJson(mcpPath);
+    if (!oldManifest || !oldMcp) throw new Error("existing plugin JSON is malformed");
+    const manifest = vibeManifest(c, oldManifest);
+    const mcp = vibeMcpConfig(c, oldMcp);
+    const hooks = mergeVibeHooks(
+      existsSync(hooksPath) ? readFileSync(hooksPath, "utf8") : undefined,
+      vibeNativeHooks()
+    );
+    if (hooks === null) throw new Error(`${hooksPath} has an unsupported or malformed shape`);
+
+    backupVibePlugin(c, root);
+    // Merge rather than replace: the staged dist is authoritative for our files, while foreign
+    // files beside them survive both install and uninstall.
+    cpSync(c.dist, join(root, "dist"), { recursive: true });
+    writeVibeJson(manifestPath, manifest);
+    writeVibeJson(mcpPath, mcp);
+    writeVibeFile(hooksPath, hooks);
+    for (const name of SKILL_NAMES) {
+      replaceSkillDir(join(c.pkgRoot, "skill", name), join(root, "skills", name));
+    }
+    // The old local adapter is removed only after the backup and every native write succeeded.
+    rmSync(join(root, "hooks", "vibe-stop-adapter.js"), { force: true });
+    c.log?.(`vibe: plugin installed at ${root}`);
+    return true;
+  } catch (error) {
+    c.log?.(`vibe: install failed — ${String(error)}`);
+    return false;
+  }
+}
+
+function uninstallVibePlugin(c: InstallCtx): boolean {
+  const root = vibePluginRoot(c);
+  const mcpPath = join(root, "mcp.json");
+  const hooksPath = join(root, "ai.mistral.vibe", "hooks.toml");
+  try {
+    const mcp = readVibeJson(mcpPath);
+    if (!mcp) throw new Error("existing mcp.json is malformed");
+    if (mcp.mcpServers !== undefined && !isPlainObject(mcp.mcpServers)) {
+      throw new Error("mcp.json mcpServers must be an object");
+    }
+    const hooks = mergeVibeHooks(
+      existsSync(hooksPath) ? readFileSync(hooksPath, "utf8") : undefined,
+      null
+    );
+    if (hooks === null) throw new Error(`${hooksPath} has an unsupported or malformed shape`);
+
+    backupVibePlugin(c, root);
+    if (isPlainObject(mcp.mcpServers) && dropOurMcp(mcp.mcpServers)) {
+      if (!Object.keys(mcp.mcpServers).length) delete mcp.mcpServers;
+      if (Object.keys(mcp).some((key) => key !== "$schema")) writeVibeJson(mcpPath, mcp);
+      else removeVibeFile(root, "mcp.json");
+    }
+    if (hooks) writeVibeFile(hooksPath, hooks);
+    else removeVibeFile(root, "ai.mistral.vibe/hooks.toml");
+
+    for (const rel of ["plugin.json", "hooks/vibe-stop-adapter.js"]) {
+      removeVibeFile(root, rel);
+    }
+    const distFiles = new Set(vibeFilesUnder(c.dist));
+    for (const file of [
+      "installer.js",
+      "vibe-hook.js",
+      "vibe-sessionstart-hook.js",
+      "vibe-stop-hook.js",
+      "mcp-server.js",
+    ]) {
+      distFiles.add(file);
+    }
+    for (const rel of distFiles) removeVibeFile(root, join("dist", rel));
+    for (const name of SKILL_NAMES) {
+      const files = new Set(vibeFilesUnder(join(c.pkgRoot, "skill", name)));
+      files.add("SKILL.md");
+      for (const rel of files) removeVibeFile(root, join("skills", name, rel));
+    }
+    c.log?.(`vibe: plugin uninstalled from ${root}`);
+    return true;
+  } catch (error) {
+    c.log?.(`vibe: uninstall failed — ${String(error)}`);
+    return false;
+  }
+}
+
+const vibe: HarnessInstaller = {
+  name: "vibe",
+  detect: (c) => existsSync(join(c.home, ".vibe")) || onPath("vibe"),
+  mcpRegistry: (c) => {
+    const path = join(vibePluginRoot(c), "mcp.json");
+    return { path, servers: readJson(path).mcpServers };
+  },
+  install: installVibePlugin,
+  uninstall: uninstallVibePlugin,
+};
+
 export const INSTALLERS: HarnessInstaller[] = [
   opencode,
   opencode2,
@@ -2627,6 +2934,7 @@ export const INSTALLERS: HarnessInstaller[] = [
   amp,
   claudeCode,
   codex,
+  vibe,
   antigravity,
   devin,
   cursor,

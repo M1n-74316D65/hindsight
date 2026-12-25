@@ -135,7 +135,11 @@ export function isOurMcpEntry(entry: unknown): boolean {
   if ((bin !== "node" && bin !== "node.exe") || !Array.isArray(candidate.args)) return false;
   const script = candidate.args[0];
   if (typeof script !== "string") return false;
-  const parts = script.replaceAll("\\", "/").split("/").filter(Boolean);
+  const normalized = script.replaceAll("\\", "/");
+  // Vibe plugins interpolate PLUGIN_ROOT themselves; only the exact root form is ours, not a
+  // lookalike directory whose name happens to contain the variable.
+  if (normalized === "${PLUGIN_ROOT}/dist/mcp-server.js") return true;
+  const parts = normalized.split("/").filter(Boolean);
   return (
     parts.at(-1) === "mcp-server.js" &&
     parts.at(-2) === "dist" &&

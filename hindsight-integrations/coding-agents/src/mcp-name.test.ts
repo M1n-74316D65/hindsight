@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INSTALLERS, run, type InstallCtx } from "./installer";
+import { SKILL_NAMES } from "./core/skill-dirs";
 
 // #6958: a server the USER registered as "hindsight" (another deployment, another bank) must
 // survive install --mcp-name + uninstall byte-for-byte, on every kind of host.
@@ -27,6 +28,34 @@ const write = (p: string, v: string) => {
   writeFileSync(p, v);
 };
 const read = (p: string) => readFileSync(p, "utf8");
+
+/** Vibe installs from a real staged dist and packaged skills, unlike the JSON-only host fixtures. */
+const familyCtx = (harness: string): ReturnType<typeof ctx> => {
+  const c = ctx();
+  if (harness !== "vibe") return c;
+  const pkgRoot = join(home, "vibe-package");
+  const dist = join(pkgRoot, "dist");
+  mkdirSync(dist, { recursive: true });
+  for (const file of [
+    "installer.js",
+    "vibe-hook.js",
+    "vibe-sessionstart-hook.js",
+    "vibe-stop-hook.js",
+    "mcp-server.js",
+  ]) {
+    writeFileSync(join(dist, file), `// ${file}\n`);
+  }
+  writeFileSync(
+    join(pkgRoot, "package.json"),
+    JSON.stringify({ name: "@vectorize-io/hindsight-coding-agents", version: "0.10.1-test" })
+  );
+  for (const name of SKILL_NAMES) {
+    mkdirSync(join(pkgRoot, "skill", name), { recursive: true });
+    writeFileSync(join(pkgRoot, "skill", name, "SKILL.md"), "packaged");
+  }
+  return { ...c, pkgRoot, dist };
+};
+
 const install = (c: InstallCtx, ...h: string[]) =>
   run(
     [
@@ -172,7 +201,7 @@ describe.each(INSTALLERS.filter((i) => i.mcpRegistry).map((i) => i.name))("%s", 
   };
 
   it("registers under --mcp-name, never under the default", () => {
-    const c = ctx();
+    const c = familyCtx(harness);
     expect(install(c, harness)).toBe(0);
     const registered = JSON.stringify([serversOf(c), c.claudeMcp.mock.calls, c.qwenMcp.mock.calls]);
     expect(registered).toContain("hindsight-code");
@@ -180,7 +209,7 @@ describe.each(INSTALLERS.filter((i) => i.mcpRegistry).map((i) => i.name))("%s", 
   });
 
   it("refuses to take a name the user's own server holds, and leaves the file alone", () => {
-    const c = ctx();
+    const c = familyCtx(harness);
     seedUsers(c);
     const before = read(registry(c).path);
     const logs: string[] = [];
@@ -191,7 +220,7 @@ describe.each(INSTALLERS.filter((i) => i.mcpRegistry).map((i) => i.name))("%s", 
   });
 
   it("install --mcp-name then uninstall keeps the user's server", () => {
-    const c = ctx();
+    const c = familyCtx(harness);
     seedUsers(c);
     const theirs = users(c);
     expect(install(c, harness)).toBe(0);

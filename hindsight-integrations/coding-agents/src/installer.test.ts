@@ -101,6 +101,37 @@ function writeJsonAt(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
 }
 
+function vibePluginRoot(ctx: InstallCtx): string {
+  return join(ctx.home, ".vibe", "plugins", "hindsight-coding-agents");
+}
+
+/** A real package tree so install travels through stageRuntime before the Vibe plugin copy. */
+function ctxWithVibePackage(body = "packaged v1"): ReturnType<typeof makeCtx> {
+  const ctx = makeCtx();
+  const pkgRoot = mkdtempSync(join(tmpdir(), "hs-pkg-vibe-"));
+  homes.push(pkgRoot);
+  const dist = join(pkgRoot, "dist");
+  mkdirSync(dist, { recursive: true });
+  for (const file of [
+    "installer.js",
+    "vibe-hook.js",
+    "vibe-sessionstart-hook.js",
+    "vibe-stop-hook.js",
+    "mcp-server.js",
+  ]) {
+    writeFileSync(join(dist, file), `// ${file} ${body}\n`);
+  }
+  writeFileSync(
+    join(pkgRoot, "package.json"),
+    JSON.stringify({ name: "@vectorize-io/hindsight-coding-agents", version: "0.10.1-test" })
+  );
+  for (const name of SKILL_NAMES) {
+    mkdirSync(join(pkgRoot, "skill", name), { recursive: true });
+    writeFileSync(join(pkgRoot, "skill", name, "SKILL.md"), body);
+  }
+  return { ...ctx, pkgRoot, dist, interactive: false };
+}
+
 // configureServer honors HINDSIGHT_CONFIG — a developer shell exporting it must not leak the
 // suite's --server writes into their real config file ("" is falsy → the per-test home is used).
 //
@@ -2699,6 +2730,7 @@ describe("run() CLI behavior", () => {
       "amp",
       "claude-code",
       "codex",
+      "vibe",
       "antigravity-cli",
       "devin-cli",
       "cursor-cli",
@@ -2757,10 +2789,13 @@ describe("MCP registrations name the calling harness", () => {
   const MCP_HOSTS = INSTALLERS.map((i) => i.name).filter((n) => !NO_INSTALLER_MCP.has(n));
 
   it.each(MCP_HOSTS)("%s", (harness) => {
-    const ctx = makeCtx();
+    const ctx = harness === "vibe" ? ctxWithVibePackage() : makeCtx();
     expect(run(["install", harness], ctx)).toBe(0);
     const registrations = [
       ...filesUnder(ctx.home)
+        // Vibe stages a real dist under the temporary home; the payload mentions its own filename
+        // but is not a registration. Config files remain in this sweep, including plugin mcp.json.
+        .filter((f) => !f.endsWith(join("dist", "mcp-server.js")))
         .map((f) => readFileSync(f, "utf8"))
         // claude-code and qwen-code register through their host CLI instead of a file we write,
         // so their registration is the argv we handed the mock.
@@ -2816,6 +2851,8 @@ describe("JSONC hosts keep their comments through an install", () => {
  */
 describe("all vs named harnesses", () => {
   it("`install all` wires every DETECTED agent", () => {
+    // Detection must depend on this temporary machine, not whichever CLIs the runner has installed.
+    vi.stubEnv("PATH", "");
     const ctx = makeCtx();
     mkdirSync(join(ctx.home, ".claude"), { recursive: true });
     mkdirSync(join(ctx.home, ".codex"), { recursive: true });
@@ -2844,6 +2881,7 @@ describe("all vs named harnesses", () => {
   });
 
   it("`uninstall all` is accepted too, so the pair stays symmetric", () => {
+    vi.stubEnv("PATH", "");
     const ctx = makeCtx();
     mkdirSync(join(ctx.home, ".claude"), { recursive: true });
     run(["install", "all"], ctx);
@@ -3369,6 +3407,266 @@ describe("server setup", () => {
   });
 });
 
+describe("Vibe native plugin installer", () => {
+  function seedLegacyPlugin(ctx: InstallCtx): string {
+    const root = vibePluginRoot(ctx);
+    mkdirSync(join(root, "hooks"), { recursive: true });
+    mkdirSync(join(root, "dist"), { recursive: true });
+    mkdirSync(join(root, "ai.mistral.vibe"), { recursive: true });
+    mkdirSync(join(root, "skills", "foreign-skill"), { recursive: true });
+    writeJsonAt(join(root, "plugin.json"), {
+      name: "hindsight-coding-agents",
+      version: "0.8.3",
+      custom: "preserve me",
+    });
+    writeJsonAt(join(root, "mcp.json"), {
+      mcpServers: {
+        hindsight: {
+          type: "stdio",
+          command: "node",
+          args: ["/opt/coding-agents/dist/mcp-server.js"],
+          env: { HINDSIGHT_MCP_HARNESS: "vibe" },
+        },
+        foreign: { type: "stdio", command: "node", args: ["/foreign/server.js"] },
+      },
+    });
+    writeFileSync(
+      join(root, "ai.mistral.vibe", "hooks.toml"),
+      "[[hooks]]\n" +
+        'name = "hindsight-retain"\n' +
+        'type = "post_agent"\n' +
+        'match = "main"\n' +
+        'command = "node hooks/vibe-stop-adapter.js"\n' +
+        "timeout = 60.0\n"
+    );
+    writeFileSync(join(root, "hooks", "vibe-stop-adapter.js"), "legacy adapter\n");
+    writeFileSync(join(root, "foreign.txt"), "foreign root\n");
+    writeFileSync(join(root, "dist", "foreign.txt"), "foreign dist\n");
+    writeFileSync(join(root, "skills", "foreign-skill", "SKILL.md"), "foreign skill\n");
+    return root;
+  }
+
+  it("installs the exact staged dist, native hooks, MCP identity, manifest, and skills", () => {
+    const ctx = ctxWithVibePackage();
+    mkdirSync(join(ctx.home, ".vibe"), { recursive: true });
+    const installer = INSTALLERS.find((item) => item.name === "vibe");
+    expect(installer?.detect(ctx)).toBe(true);
+
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    const root = vibePluginRoot(ctx);
+    for (const file of [
+      "plugin.json",
+      "mcp.json",
+      "ai.mistral.vibe/hooks.toml",
+      "dist/vibe-hook.js",
+      "dist/vibe-sessionstart-hook.js",
+      "dist/vibe-stop-hook.js",
+      "dist/mcp-server.js",
+    ]) {
+      expect(existsSync(join(root, file)), file).toBe(true);
+    }
+    expect(readFileSync(join(root, "dist", "vibe-hook.js"), "utf8")).toBe(
+      readFileSync(join(ctx.home, ".hindsight", "coding-agents", "dist", "vibe-hook.js"), "utf8")
+    );
+
+    const manifest = readJson(join(root, "plugin.json"));
+    expect(manifest).toMatchObject({
+      name: "hindsight-coding-agents",
+      version: "0.10.1-test",
+      extensions: {
+        "ai.mistral.vibe": { schemaVersion: 1, displayName: "Hindsight Coding Agents" },
+      },
+    });
+    const mcp = readJson(join(root, "mcp.json"));
+    expect(mcp.mcpServers.hindsight).toEqual({
+      type: "stdio",
+      command: "node",
+      args: ["${PLUGIN_ROOT}/dist/mcp-server.js"],
+      env: { HINDSIGHT_MCP_HARNESS: "vibe" },
+      cwd: "./",
+    });
+
+    const hooks = parseToml(readFileSync(join(root, "ai.mistral.vibe", "hooks.toml"), "utf8")) as {
+      hooks: Record<string, unknown>[];
+    };
+    expect(
+      hooks.hooks.map((hook) => ({
+        name: hook.name,
+        type: hook.type,
+        match: hook.match,
+        command: hook.command,
+        timeout: hook.timeout,
+      }))
+    ).toEqual([
+      {
+        name: "hindsight-vibe-sessionstart",
+        type: "session_start",
+        match: undefined,
+        command: 'node "$PLUGIN_ROOT/dist/vibe-sessionstart-hook.js"',
+        timeout: 30,
+      },
+      {
+        name: "hindsight-vibe-prompt",
+        type: "pre_agent",
+        match: "main",
+        command: 'node "$PLUGIN_ROOT/dist/vibe-hook.js"',
+        timeout: 30,
+      },
+      {
+        name: "hindsight-vibe-retain",
+        type: "post_agent",
+        match: "main",
+        command: 'node "$PLUGIN_ROOT/dist/vibe-stop-hook.js"',
+        timeout: 60,
+      },
+    ]);
+    for (const name of SKILL_NAMES) {
+      expect(readFileSync(join(root, "skills", name, "SKILL.md"), "utf8")).toBe("packaged v1");
+    }
+  });
+
+  it("backs up once, removes the legacy adapter, and is idempotent while preserving foreign files", () => {
+    const ctx = ctxWithVibePackage();
+    const root = seedLegacyPlugin(ctx);
+    const backup = `${root}.hindsight-backup`;
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+
+    expect(readFileSync(join(backup, "hooks", "vibe-stop-adapter.js"), "utf8")).toBe(
+      "legacy adapter\n"
+    );
+    expect(readJson(join(backup, "plugin.json")).version).toBe("0.8.3");
+    expect(existsSync(join(root, "hooks", "vibe-stop-adapter.js"))).toBe(false);
+    expect(readJson(join(root, "plugin.json")).custom).toBe("preserve me");
+    expect(readJson(join(root, "mcp.json")).mcpServers.foreign).toBeDefined();
+    expect(readFileSync(join(root, "foreign.txt"), "utf8")).toBe("foreign root\n");
+    expect(readFileSync(join(root, "dist", "foreign.txt"), "utf8")).toBe("foreign dist\n");
+    expect(readFileSync(join(root, "skills", "foreign-skill", "SKILL.md"), "utf8")).toBe(
+      "foreign skill\n"
+    );
+
+    const nativeFiles = [
+      "plugin.json",
+      "mcp.json",
+      "ai.mistral.vibe/hooks.toml",
+      "dist/vibe-hook.js",
+    ];
+    const first = nativeFiles.map((file) => readFileSync(join(root, file), "utf8"));
+    const firstBackup = readFileSync(join(backup, "plugin.json"), "utf8");
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    expect(nativeFiles.map((file) => readFileSync(join(root, file), "utf8"))).toEqual(first);
+    expect(readFileSync(join(backup, "plugin.json"), "utf8")).toBe(firstBackup);
+  });
+
+  it("uninstalls only known native files and leaves foreign files, backup, and shared runtime", () => {
+    const ctx = ctxWithVibePackage();
+    const root = seedLegacyPlugin(ctx);
+    const backup = `${root}.hindsight-backup`;
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    expect(run(["uninstall", "vibe"], ctx)).toBe(0);
+
+    for (const file of [
+      "plugin.json",
+      "ai.mistral.vibe/hooks.toml",
+      "hooks/vibe-stop-adapter.js",
+      "dist/vibe-hook.js",
+      "dist/vibe-sessionstart-hook.js",
+      "dist/vibe-stop-hook.js",
+      "dist/mcp-server.js",
+      ...SKILL_NAMES.map((name) => `skills/${name}/SKILL.md`),
+    ]) {
+      expect(existsSync(join(root, file)), file).toBe(false);
+    }
+    const mcp = readJson(join(root, "mcp.json"));
+    expect(mcp.mcpServers.hindsight).toBeUndefined();
+    expect(mcp.mcpServers.foreign).toBeDefined();
+    expect(readFileSync(join(root, "foreign.txt"), "utf8")).toBe("foreign root\n");
+    expect(readFileSync(join(root, "dist", "foreign.txt"), "utf8")).toBe("foreign dist\n");
+    expect(readFileSync(join(root, "skills", "foreign-skill", "SKILL.md"), "utf8")).toBe(
+      "foreign skill\n"
+    );
+    expect(existsSync(join(backup, "hooks", "vibe-stop-adapter.js"))).toBe(true);
+    expect(existsSync(join(ctx.home, ".hindsight", "coding-agents", "dist", "installer.js"))).toBe(
+      true
+    );
+    for (const name of SKILL_NAMES) {
+      expect(
+        existsSync(join(ctx.home, ".hindsight", "coding-agents", "skill", name, "SKILL.md"))
+      ).toBe(true);
+    }
+  });
+
+  it("preserves foreign hook blocks through install and uninstall", () => {
+    const ctx = ctxWithVibePackage();
+    const root = seedLegacyPlugin(ctx);
+    const path = join(root, "ai.mistral.vibe", "hooks.toml");
+    const foreign =
+      "[[hooks]]\n" +
+      'name = "foreign-hook"\n' +
+      'type = "pre_agent"\n' +
+      'command = "node /foreign/hook.js"\n' +
+      "timeout = 12\n";
+    writeFileSync(path, `${readFileSync(path, "utf8")}\n${foreign}`);
+
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    const installed = readFileSync(path, "utf8");
+    expect(installed).toContain(foreign);
+    expect(parseToml(installed).hooks).toHaveLength(4);
+
+    expect(run(["uninstall", "vibe"], ctx)).toBe(0);
+    const remaining = readFileSync(path, "utf8");
+    expect(remaining).toContain(foreign.trimEnd());
+    expect(remaining).not.toContain("hindsight-vibe");
+    expect(remaining).not.toContain("vibe-stop-adapter");
+    expect(parseToml(remaining).hooks).toHaveLength(1);
+  });
+
+  it("refuses to overwrite a foreign MCP server that owns the configured name", () => {
+    const ctx = ctxWithVibePackage();
+    expect(INSTALLERS.some((installer) => installer.name === "vibe")).toBe(true);
+    const root = vibePluginRoot(ctx);
+    const path = join(root, "mcp.json");
+    writeJsonAt(path, {
+      mcpServers: {
+        hindsight: { type: "stdio", command: "node", args: ["/foreign/server.js"] },
+      },
+    });
+    const before = readFileSync(path, "utf8");
+    expect(run(["install", "vibe"], ctx)).toBe(1);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(existsSync(`${root}.hindsight-backup`)).toBe(false);
+  });
+
+  it("treats skills as plugin-managed: install refreshes them, session sync and uninstall do not", async () => {
+    const ctx = ctxWithVibePackage("packaged v1");
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    const root = vibePluginRoot(ctx);
+    const skillPath = join(root, "skills", SKILL_NAMES[0], "SKILL.md");
+    expect(readFileSync(skillPath, "utf8")).toBe("packaged v1");
+
+    const newer = mkdtempSync(join(tmpdir(), "hs-pkg-vibe-newer-"));
+    homes.push(newer);
+    for (const name of SKILL_NAMES) {
+      mkdirSync(join(newer, name), { recursive: true });
+      writeFileSync(join(newer, name, "SKILL.md"), "packaged v2");
+    }
+    const { syncCompanionSkill } = await import("./core/skill-sync");
+    syncCompanionSkill("vibe", { home: ctx.home, srcDir: newer });
+    expect(readFileSync(skillPath, "utf8")).toBe("packaged v1");
+
+    for (const name of SKILL_NAMES) {
+      writeFileSync(join(ctx.pkgRoot, "skill", name, "SKILL.md"), "packaged v2");
+    }
+    expect(run(["install", "vibe"], ctx)).toBe(0);
+    expect(readFileSync(skillPath, "utf8")).toBe("packaged v2");
+    expect(run(["uninstall", "vibe"], ctx)).toBe(0);
+    expect(existsSync(skillPath)).toBe(false);
+    expect(existsSync(root)).toBe(false); // no empty native directories when nothing foreign remains
+    expect(
+      existsSync(join(ctx.home, ".hindsight", "coding-agents", "skill", SKILL_NAMES[0], "SKILL.md"))
+    ).toBe(true);
+  });
+});
+
 /**
  * Companion-skill parity across every host that installs one (#3524 shape).
  *
@@ -3422,6 +3720,8 @@ describe("every installed companion skill is kept current by the session-start s
     const { syncCompanionSkill } = await import("./core/skill-sync");
     const withoutSkill: string[] = [];
     for (const harness of INSTALLERS.map((i) => i.name)) {
+      // Vibe skills are plugin-managed and are covered by the Vibe installer test above.
+      if (harness === "vibe") continue;
       const ctx = ctxWithPackagedSkill("packaged v1");
       run(["install", harness], ctx);
       const copies = findSkillCopies(ctx.home);

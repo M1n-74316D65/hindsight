@@ -132,4 +132,15 @@ describe("isOurMcpEntry", () => {
   it("rejects another command running the same script", () => {
     expect(isOurMcpEntry({ command: "/usr/bin/bun", args })).toBe(false);
   });
+  it("recognises the Vibe plugin-root form without claiming lookalike paths", () => {
+    expect(isOurMcpEntry({ command: "node", args: ["${PLUGIN_ROOT}/dist/mcp-server.js"] })).toBe(
+      true
+    );
+    expect(
+      isOurMcpEntry({ command: "node", args: ["/tmp/${PLUGIN_ROOT}/dist/mcp-server.js"] })
+    ).toBe(false);
+    expect(isOurMcpEntry({ command: "node", args: ["${PLUGIN_ROOT}/dist/other-server.js"] })).toBe(
+      false
+    );
+  });
 });

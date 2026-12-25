@@ -197,8 +197,7 @@ describe("registry covers every installable harness", () => {
     const { INSTALLERS } = await import("../installer");
     const { HOOK_HARNESSES } = await import("./hook-lifecycle");
     const installable = new Set(INSTALLERS.map((i) => i.name));
-    // Task 6 adds Vibe's native plugin installer; the exemption is removed with that installer.
-    const missing = Object.keys(HOOK_HARNESSES).filter((n) => n !== "vibe" && !installable.has(n));
+    const missing = Object.keys(HOOK_HARNESSES).filter((n) => !installable.has(n));
     expect(missing).toEqual([]);
   });
 });
