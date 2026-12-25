@@ -38,6 +38,12 @@ describe("companion skill", () => {
     }
   });
 
+  it("carries Mistral Vibe's install and plugin-update guidance in the setup skill", () => {
+    const skill = skillMd("hindsight-coding-agent-setup");
+    expect(skill).toContain("Mistral Vibe");
+    expect(skill).toContain("install vibe");
+  });
+
   it("keeps the everyday skill short and pointing at the setup one (#6749)", () => {
     // A host loads a skill whole on every trigger: the reference must not creep back in.
     const skill = skillMd("hindsight-coding-agent");

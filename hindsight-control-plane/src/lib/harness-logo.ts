@@ -58,6 +58,14 @@ export const HARNESS_LOGO_REGISTRY: Record<string, HarnessLogoEntry> = {
     invertOnDark: true,
   },
   codex: { id: "codex", label: "Codex", src: "/img/harness/codex.svg", invertOnDark: true },
+  // Official Zed-distribution mark from mistralai/mistral-vibe v3.2.8 (Apache-2.0).
+  // Black on transparency, so the dark theme invert keeps the pixels visible.
+  vibe: {
+    id: "vibe",
+    label: "Mistral Vibe",
+    src: "/img/harness/vibe.svg",
+    invertOnDark: true,
+  },
   dcode: { id: "dcode", label: "DeepAgents Dcode", src: "/img/harness/dcode.svg" },
   "factory-droid": {
     id: "factory-droid",

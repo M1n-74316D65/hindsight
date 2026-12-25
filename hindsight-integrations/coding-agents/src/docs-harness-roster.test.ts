@@ -41,6 +41,10 @@ describe("docs coding-agent roster", () => {
     ).toEqual([...HARNESS_NAMES].sort());
   });
 
+  it("registers Mistral Vibe with the canonical id, label, and asset", () => {
+    expect(docsRoster()).toContainEqual({ id: "vibe", label: "Mistral Vibe", file: "vibe.svg" });
+  });
+
   it("ships the icon every entry points at", () => {
     // A missing file is a broken image on the site's busiest card, and nothing else would catch it:
     // the roster is plain data, so a typo'd file name still type-checks and still builds.

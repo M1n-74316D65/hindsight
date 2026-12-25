@@ -32,6 +32,8 @@ export interface CodingAgentHarness {
 export const CODING_AGENT_HARNESSES: CodingAgentHarness[] = [
   {id: 'claude-code', label: 'Claude Code', file: 'claude-code.png'},
   {id: 'codex', label: 'Codex CLI', file: 'codex.svg'},
+  // Official Zed-distribution mark from mistralai/mistral-vibe v3.2.8 (Apache-2.0).
+  {id: 'vibe', label: 'Mistral Vibe', file: 'vibe.svg'},
   {id: 'dcode', label: 'DeepAgents Dcode', file: 'dcode.svg'},
   {id: 'opencode', label: 'opencode', file: 'opencode.png'},
   {id: 'opencode2', label: 'opencode 2', file: 'opencode.png'},

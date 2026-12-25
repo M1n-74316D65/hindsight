@@ -45,6 +45,7 @@ describe("resolveHarnessLogo", () => {
     "claude-code",
     "cline-cli",
     "codex",
+    "vibe",
     "dcode",
     "copilot-cli",
     "cursor-cli",
@@ -75,6 +76,14 @@ describe("resolveHarnessLogo", () => {
     for (const id of EMITTED_HARNESSES) {
       expect(resolveHarnessLogo(id)?.id).toBe(id);
     }
+  });
+
+  it("uses the docs identity and asset for Mistral Vibe", () => {
+    expect(resolveHarnessLogo("vibe")).toMatchObject({
+      id: "vibe",
+      label: "Mistral Vibe",
+      src: "/img/harness/vibe.svg",
+    });
   });
 
   it("registers no harness that nothing writes", () => {
