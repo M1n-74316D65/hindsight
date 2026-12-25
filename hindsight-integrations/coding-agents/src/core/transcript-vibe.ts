@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { TransportTurn } from "./chat";
@@ -26,6 +26,8 @@ const JOURNAL_TYPES = new Set([
   "projection_delta",
   "session_relocated",
 ]);
+const LOG_RECORD_TYPES = new Set([...JOURNAL_TYPES, "log_header", "checkpoint", "turn"]);
+const LOG_FILE_RE = /^(\d{16})-([0-9a-f]{32})\.jsonl$/;
 
 type JsonObject = Record<string, unknown>;
 type JournalRecord = JsonObject & { type: string; sequence: number; record_sha256: string };
@@ -307,8 +309,24 @@ function applyDelta(entries: JsonObject[], record: JournalRecord): JsonObject[] 
   return result;
 }
 
-function readGeneration(root: string): { sessionId: string; entries: JsonObject[] } {
-  const current = readDocument(join(root, "CURRENT")).value;
+function replayProjectionRecords(entries: JsonObject[], journal: JournalRecord[]): JsonObject[] {
+  let result = entries;
+  for (const record of journal) {
+    if (record.type === "projection_advanced") {
+      result = snapshotEntries(nestedObject(record, "payload").snapshot);
+    } else if (record.type === "projection_delta" || record.type === "session_relocated") {
+      result = applyDelta(result, record);
+    }
+  }
+  return result;
+}
+
+function readGeneration(
+  root: string,
+  currentValue?: unknown
+): { sessionId: string; entries: JsonObject[] } {
+  const current =
+    currentValue === undefined ? readDocument(join(root, "CURRENT")).value : currentValue;
   if (!isObject(current) || current.store_format !== STORE_FORMAT) fail("unsupported_store_format");
   const minor = current.store_format_minor ?? 1;
   if (typeof minor !== "number" || !Number.isInteger(minor) || minor < 1)
@@ -361,14 +379,141 @@ function readGeneration(root: string): { sessionId: string; entries: JsonObject[
   }
 
   const journal = readJournal(root, manifestValue.recovery_journal_segment);
-  for (const record of journal) {
-    if (record.type === "projection_advanced") {
-      entries = snapshotEntries(nestedObject(record, "payload").snapshot);
-    } else if (record.type === "projection_delta" || record.type === "session_relocated") {
-      entries = applyDelta(entries, record);
-    }
-  }
+  entries = replayProjectionRecords(entries, journal);
   return { sessionId: current.session_id, entries };
+}
+
+type LogLine = { offset: number; raw: Buffer };
+
+function parseLogRecord(line: LogLine): JournalRecord | null {
+  const digest = recordDigest(line.raw);
+  if (digest === null) {
+    diag("vibe", "log_record_skipped", { offset: line.offset, reason: "invalid_record_digest" });
+    return null;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(line.raw.toString("utf8"));
+  } catch {
+    fail("invalid_log_record");
+  }
+  if (isObject(value) && typeof value.type === "string" && !LOG_RECORD_TYPES.has(value.type)) {
+    fail("unsupported_log_record");
+  }
+  if (
+    !isObject(value) ||
+    typeof value.type !== "string" ||
+    !LOG_RECORD_TYPES.has(value.type) ||
+    value.recovery_journal_record_version !== 1 ||
+    typeof value.sequence !== "number" ||
+    !Number.isInteger(value.sequence) ||
+    value.sequence < 1 ||
+    value.record_sha256 !== digest ||
+    !("previous_record_sha256" in value) ||
+    !isObject(value.payload)
+  ) {
+    fail("invalid_log_record");
+  }
+  return value as JournalRecord;
+}
+
+function readLogCheckpoint(root: string, sessionId: string, record: JournalRecord): JsonObject[] {
+  const payload = nestedObject(record, "payload");
+  const cutoff = payload.cutoff_sequence;
+  if (
+    cutoff !== undefined &&
+    cutoff !== null &&
+    (typeof cutoff !== "number" || !Number.isInteger(cutoff) || cutoff < 1)
+  ) {
+    fail("invalid_log_record");
+  }
+  const documents = join(root, "documents");
+  const checkpoint = readDescriptor(documents, payload.checkpoint);
+  validateDescriptorChunks(root, checkpoint.descriptor);
+  const runtime = readDescriptor(documents, payload.runtime_state);
+  validateDescriptorChunks(root, runtime.descriptor);
+  const projection = readDescriptor(documents, payload.projection_state);
+  if (!isObject(projection.value)) fail("invalid_projection");
+  if (
+    projection.value.session_id !== sessionId ||
+    projection.value.snapshot_sequence !== record.sequence
+  ) {
+    fail("invalid_projection");
+  }
+  const inlineEntries = projectionEntries(projection.value);
+  if (projection.descriptor.chunks === undefined) return inlineEntries;
+  if (inlineEntries.length !== 0) fail("invalid_projection_envelope");
+  return projection.descriptor.chunks.flatMap((digest) => readChunk(root, digest));
+}
+
+function readLog(
+  root: string,
+  currentValue?: unknown
+): { sessionId: string; entries: JsonObject[] } {
+  const current =
+    currentValue === undefined ? readDocument(join(root, "CURRENT")).value : currentValue;
+  if (!isObject(current) || current.store_format !== STORE_FORMAT) fail("unsupported_store_format");
+  const minor = current.store_format_minor;
+  if (
+    typeof minor !== "number" ||
+    !Number.isInteger(minor) ||
+    minor < 12 ||
+    minor > READABLE_STORE_FORMAT_MINOR
+  ) {
+    fail("unsupported_store_minor");
+  }
+  if (current.layout !== "log" || typeof current.session_id !== "string") fail("invalid_current");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(current.session_id)) fail("invalid_current");
+  const sessionId = current.session_id;
+
+  let names: string[];
+  try {
+    names = readdirSync(join(root, "logs"));
+  } catch {
+    fail("missing_log");
+  }
+  const logs = names
+    .flatMap((name) => {
+      const match = LOG_FILE_RE.exec(name);
+      return match ? [{ name, firstSequence: match[1], logId: match[2] }] : [];
+    })
+    .sort(
+      (a, b) => a.firstSequence.localeCompare(b.firstSequence) || a.logId.localeCompare(b.logId)
+    );
+  const selected = logs.at(-1);
+  if (!selected) fail("missing_log");
+  const path = join(root, "logs", selected.name);
+  let data: Buffer;
+  try {
+    data = readFileSync(path);
+  } catch {
+    fail("missing_log");
+  }
+
+  const committedEnd = data.lastIndexOf(0x0a) + 1;
+  const lines: LogLine[] = [];
+  let start = 0;
+  for (let index = 0; index < committedEnd; index += 1) {
+    if (data[index] !== 0x0a) continue;
+    lines.push({ offset: start, raw: data.subarray(start, index) });
+    start = index + 1;
+  }
+
+  let newerSequence: number | null = null;
+  const suffix: JournalRecord[] = [];
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const record = parseLogRecord(lines[index]);
+    if (record === null) continue;
+    if (newerSequence !== null && record.sequence !== newerSequence - 1) fail("sequence_gap");
+    newerSequence = record.sequence;
+    if (record.type === "log_header") fail("missing_checkpoint");
+    if (record.type === "checkpoint") {
+      const entries = readLogCheckpoint(root, sessionId, record);
+      return { sessionId, entries: replayProjectionRecords(entries, suffix.reverse()) };
+    }
+    if (record.type !== "turn") suffix.push(record);
+  }
+  fail("missing_checkpoint");
 }
 
 function textContent(entry: JsonObject): string {
@@ -445,7 +590,11 @@ function failureResult(error: unknown): VibeTranscriptReadResult {
 
 export function readVibeTranscriptDetailed(path: string): VibeTranscriptReadResult {
   try {
-    const store = readGeneration(path);
+    const current = readDocument(join(path, "CURRENT")).value;
+    const store =
+      isObject(current) && current.layout === "log"
+        ? readLog(path, current)
+        : readGeneration(path, current);
     return { ok: true, turns: normalizeEntries(store.entries, store.sessionId) };
   } catch (error) {
     return failureResult(error);

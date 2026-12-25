@@ -1,9 +1,18 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const fixtureRoot = fileURLToPath(new URL("./__fixtures__/vibe/", import.meta.url));
 const readerPath = fileURLToPath(new URL("./transcript-vibe.ts", import.meta.url));
@@ -138,6 +147,21 @@ function journalPath(root: string): string {
     recovery_journal_segment: { path: string };
   };
   return join(root, generation.recovery_journal_segment.path);
+}
+
+function logPath(root: string): string {
+  const name = readdirSync(join(root, "logs"))
+    .filter((item) => /^\d{16}-[0-9a-f]{32}\.jsonl$/.test(item))
+    .sort()
+    .at(-1);
+  if (!name) throw new Error("missing plain log fixture");
+  return join(root, "logs", name);
+}
+
+function writeCanonical(path: string, value: unknown): string {
+  const body = canonicalJson(value);
+  writeFileSync(path, Buffer.concat([body, Buffer.from("\n")]));
+  return createHash("sha256").update(body).digest("hex");
 }
 
 describe("Vibe generation transcript reader", () => {
@@ -429,6 +453,242 @@ describe("Vibe generation transcript reader", () => {
       );
       writeFileSync(chunk, "corrupt\n");
       expect(reader.readVibeCompactionId(root)).toBe("new-completed-id");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Vibe append-only log reader", () => {
+  it("replays log checkpoints and later records with generation-equivalent normalization", async () => {
+    const reader = await loadReader();
+    const result = reader.readVibeTranscriptDetailed(fixture("log-basic"));
+    expect(result).toMatchObject({ ok: true, turns: expectedTurns("log-basic") });
+    expect(reader.readVibeTranscript(fixture("log-basic"))).toEqual(expectedTurns("log-basic"));
+  });
+
+  it("selects only the newest plain log and ignores older or compressed logs", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      writeFileSync(
+        join(root, "logs", "0000000000000000-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl"),
+        "not json\n"
+      );
+      writeFileSync(
+        join(root, "logs", "0000000000000009-ffffffffffffffffffffffffffffffff.jsonl.gz"),
+        "not json\n"
+      );
+      expect(reader.readVibeTranscriptDetailed(root)).toMatchObject({
+        ok: true,
+        turns: expectedTurns("log-basic"),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the newest log checkpoint and excludes rewind cutoff history", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      const path = logPath(root);
+      const lines = readFileSync(path, "utf8").trim().split("\n");
+      const previous = JSON.parse(lines[1]) as { payload: Record<string, unknown> };
+      const projection = JSON.parse(
+        readFileSync(join(root, "documents", "projection-state.json"), "utf8")
+      ) as { snapshot_sequence: number; snapshot: { history: { entries: unknown[] } } };
+      projection.snapshot_sequence = 4;
+      projection.snapshot.history.entries = [message("rewind-user", "user", "rewound question")];
+      const projectionDigest = writeCanonical(
+        join(root, "documents", "rewind-projection.json"),
+        projection
+      );
+      const runtime = JSON.parse(
+        readFileSync(join(root, "documents", "runtime-state.json"), "utf8")
+      ) as { snapshot_sequence: number };
+      runtime.snapshot_sequence = 4;
+      const runtimeDigest = writeCanonical(join(root, "documents", "rewind-runtime.json"), runtime);
+      const checkpoint = journalRecord(
+        "checkpoint",
+        {
+          ...previous.payload,
+          cutoff_sequence: 3,
+          projection_state: { path: "rewind-projection.json", sha256: projectionDigest },
+          runtime_state: { path: "rewind-runtime.json", sha256: runtimeDigest },
+        },
+        4,
+        null
+      );
+      const later = journalRecord(
+        "projection_delta",
+        {
+          watermark: 5,
+          delta: [
+            {
+              op: "append_entry",
+              entry: message("after-rewind", "assistant", "after rewind"),
+            },
+          ],
+          session_api: null,
+        },
+        5,
+        null
+      );
+      writeFileSync(path, Buffer.concat([readFileSync(path), checkpoint, later]));
+
+      expect(reader.readVibeTranscriptDetailed(root)).toMatchObject({
+        ok: true,
+        turns: [
+          { role: "user", content: "rewound question" },
+          { role: "assistant", content: "after rewind" },
+        ],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails a log without a checkpoint instead of guessing history", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      const path = logPath(root);
+      const header = readFileSync(path, "utf8")
+        .trim()
+        .split("\n")
+        .filter((line) => (JSON.parse(line) as { type: string }).type === "log_header");
+      writeFileSync(path, `${header.join("\n")}\n`);
+      const result = reader.readVibeTranscriptDetailed(root);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("missing_checkpoint");
+      expect(reader.readVibeTranscript(root)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails on missing log checkpoint documents and chunks", async () => {
+    const reader = await loadReader();
+    for (const item of [
+      { path: "documents/projection-state.json", reason: "missing_document" },
+      {
+        path: "chunks/b88e6311ee9d5f61558e35b81a60ec84b01e084f8fb63ad81065c4500ee1abd8.json",
+        reason: "missing_chunk",
+      },
+    ]) {
+      const root = copyFixture("log-basic");
+      try {
+        rmSync(join(root, item.path));
+        const result = reader.readVibeTranscriptDetailed(root);
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.reason).toBe(item.reason);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("rejects a log sequence gap", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      writeFileSync(
+        logPath(root),
+        journalRecord("turn", { turn_id: "turn-5", status: "completed" }, 5, null),
+        { flag: "a" }
+      );
+      const result = reader.readVibeTranscriptDetailed(root);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("sequence_gap");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("logs a skipped bad-digest line and rejects the resulting log sequence gap", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    const diagFile = join(root, "diag.jsonl");
+    vi.stubEnv("HINDSIGHT_DIAG_FILE", diagFile);
+    try {
+      const path = logPath(root);
+      const lines = readFileSync(path, "utf8").trim().split("\n");
+      lines[1] = lines[1].replace(
+        /"record_sha256":"[0-9a-f]{64}"/,
+        `"record_sha256":"${"0".repeat(64)}"`
+      );
+      writeFileSync(path, `${lines.join("\n")}\n`);
+      const result = reader.readVibeTranscriptDetailed(root);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("sequence_gap");
+      const events = readFileSync(diagFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(events).toContainEqual(
+        expect.objectContaining({ harness: "vibe", event: "log_record_skipped" })
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an unknown record in the newest plain log without using an older log", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      writeFileSync(
+        join(root, "logs", "0000000000000004-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jsonl"),
+        journalRecord("future_record", {}, 4, null)
+      );
+      const result = reader.readVibeTranscriptDetailed(root);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("unsupported_log_record");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an unknown-newer log minor", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      const path = join(root, "CURRENT");
+      const current = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      writeCanonical(path, { ...current, store_format_minor: 13 });
+      const result = reader.readVibeTranscriptDetailed(root);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("unsupported_store_minor");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when only compressed logs are present", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      const path = logPath(root);
+      renameSync(path, `${path}.gz`);
+      const result = reader.readVibeTranscriptDetailed(root);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("missing_log");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores an unterminated torn final log line", async () => {
+    const reader = await loadReader();
+    const root = copyFixture("log-basic");
+    try {
+      writeFileSync(logPath(root), Buffer.from('{"type":'), { flag: "a" });
+      expect(reader.readVibeTranscriptDetailed(root)).toMatchObject({
+        ok: true,
+        turns: expectedTurns("log-basic"),
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
