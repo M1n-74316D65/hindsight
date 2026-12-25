@@ -63,6 +63,8 @@ export const HARNESS_NAMES = [
   "claude-code",
   "cursor-cli",
   "codex",
+  // Mistral Vibe loads a self-contained native plugin with session_start/pre_agent/post_agent hooks.
+  "vibe",
   "dcode",
   "antigravity-cli",
   "devin-cli",
@@ -92,6 +94,7 @@ const HOOK_BINS: Record<string, string> = {
   "claude-code": "hindsight-claude-hook",
   "cursor-cli": "hindsight-cursor-hook",
   codex: "hindsight-codex-hook",
+  vibe: "hindsight-vibe-hook",
   dcode: "hindsight-dcode-hook",
   "antigravity-cli": "hindsight-antigravity-hook",
   "devin-cli": "hindsight-devin-hook",

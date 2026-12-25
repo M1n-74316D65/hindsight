@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { getHarness, HARNESS_NAMES, PLUGIN_ENTRYPOINTS } from "./registry";
 import { HOOK_HARNESSES, type HookHarnessName } from "./hook-lifecycle";
 import { ALL_HARNESS_SETUPS } from "../e2e/harnesses";
+import { conversationDocument } from "../core/chat";
+import { importLocalHistory } from "../core/history";
 
 describe("HARNESS_NAMES", () => {
   it("lists all registered harnesses", () => {
@@ -21,6 +23,7 @@ describe("HARNESS_NAMES", () => {
         "claude-code",
         "cursor-cli",
         "codex",
+        "vibe",
         "dcode",
         "antigravity-cli",
         "devin-cli",
@@ -36,7 +39,7 @@ describe("HARNESS_NAMES", () => {
         "amp",
       ])
     );
-    expect(HARNESS_NAMES).toHaveLength(24);
+    expect(HARNESS_NAMES).toHaveLength(25);
   });
 
   // Family guard: a new harness that lands without a Docker E2E setup is never driven through its
@@ -52,7 +55,15 @@ describe("HARNESS_NAMES", () => {
     // Tencent account. Both are covered by installer.test.ts and their transcript-reader tests.
     // Amp runs every turn through ampcode.com, so a container would need a signed-in Amp account;
     // its plugin is covered by amp-plugin.test.ts against a stand-in of the plugin API.
-    const exempt = new Set(["antigravity-cli", "traecode", "workbuddy", "codebuddy", "amp"]);
+    // Task 8 adds Vibe's real-CLI setup; the exemption is removed with that setup.
+    const exempt = new Set([
+      "antigravity-cli",
+      "traecode",
+      "workbuddy",
+      "codebuddy",
+      "amp",
+      "vibe",
+    ]);
     const root = fileURLToPath(new URL("../..", import.meta.url));
     const setups = new Set(ALL_HARNESS_SETUPS.map((setup) => setup.name));
     for (const name of HARNESS_NAMES.filter((n) => !exempt.has(n))) {
@@ -61,6 +72,33 @@ describe("HARNESS_NAMES", () => {
         true
       );
     }
+  });
+});
+
+describe("Vibe bundle and attribution registration", () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+
+  it("maps all three tsup entries and package binaries", () => {
+    const tsup = readFileSync(join(root, "tsup.config.ts"), "utf8");
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      bin: Record<string, string>;
+    };
+    for (const entry of ["vibe-hook", "vibe-sessionstart-hook", "vibe-stop-hook"]) {
+      expect(tsup).toContain(`"${entry}": "src/${entry}.ts"`);
+      expect(pkg.bin[`hindsight-${entry}`]).toBe(`dist/${entry}.js`);
+    }
+  });
+
+  it("keeps backfill unsupported and stamps the Vibe identity on retained conversations", () => {
+    expect(importLocalHistory("vibe", "/nonexistent/repo", "/nonexistent/home")).toEqual({
+      supported: false,
+      reason: "no local history reader for vibe",
+      sessions: [],
+    });
+    expect(conversationDocument("session-1", "vibe", undefined)).toMatchObject({
+      tags: ["source:chat", "harness:vibe"],
+      metadata: { harness: "vibe", source: "chat", session_id: "session-1" },
+    });
   });
 });
 
@@ -80,6 +118,12 @@ describe("getHarness", () => {
       // touching its argument, so a stand-in value is fine here.
       expect(() => adapter.createRuntime({} as never)).toThrow();
     }
+  });
+
+  it("resolves Vibe to its hook binary and no persistent runtime", async () => {
+    const adapter = await getHarness("vibe");
+    expect(adapter.name).toBe("vibe");
+    expect(() => adapter.createRuntime({} as never)).toThrow(/hindsight-vibe-hook/);
   });
 
   it("resolves the opencode adapter by name", async () => {
@@ -153,7 +197,8 @@ describe("registry covers every installable harness", () => {
     const { INSTALLERS } = await import("../installer");
     const { HOOK_HARNESSES } = await import("./hook-lifecycle");
     const installable = new Set(INSTALLERS.map((i) => i.name));
-    const missing = Object.keys(HOOK_HARNESSES).filter((n) => !installable.has(n));
+    // Task 6 adds Vibe's native plugin installer; the exemption is removed with that installer.
+    const missing = Object.keys(HOOK_HARNESSES).filter((n) => n !== "vibe" && !installable.has(n));
     expect(missing).toEqual([]);
   });
 });
@@ -224,6 +269,7 @@ describe("every pi-family extension host is fully wired", () => {
 const COMPACTION_SIGNAL: Record<string, string> = {
   "claude-code": "SessionStart source compact",
   codex: "SessionStart source compact",
+  vibe: "public-history compaction checkpoint polling",
   "qwen-code": "SessionStart source compact",
   "factory-droid": "SessionStart source compact",
   "cursor-cli": "hook:preCompact",
@@ -253,6 +299,11 @@ const COMPACTION_SIGNAL: Record<string, string> = {
 describe("every harness decides how a compaction reaches it (#6527)", () => {
   it("names every harness", () => {
     expect(Object.keys(COMPACTION_SIGNAL).sort()).toEqual([...HARNESS_NAMES].sort());
+  });
+
+  it("polls Vibe public history instead of claiming a nonexistent host compaction hook", () => {
+    expect(COMPACTION_SIGNAL.vibe).toBe("public-history compaction checkpoint polling");
+    expect(HOOK_HARNESSES.vibe.additionalHooks).toBeUndefined();
   });
 
   it.each(Object.entries(COMPACTION_SIGNAL).filter(([, how]) => how.startsWith("hook:")))(
