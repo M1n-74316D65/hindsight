@@ -1,0 +1,11 @@
+{
+  "checkpoint_version": 1,
+  "committed_token_usage": { "cached_input_tokens": 0, "input_tokens": 0, "output_tokens": 0 },
+  "compaction_count": 0,
+  "context": { "messages": [] },
+  "last_finished_turn_id": "turn-1",
+  "last_reported_context_tokens": 0,
+  "notifications": [],
+  "turn": { "outcome": { "type": "completed" }, "turn_id": "turn-1", "type": "terminal" },
+  "turn_token_usage": { "cached_input_tokens": 0, "input_tokens": 0, "output_tokens": 0 }
+}

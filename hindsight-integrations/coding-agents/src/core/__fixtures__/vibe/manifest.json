@@ -1,0 +1,171 @@
+{
+  "cases": [
+    {
+      "expect": "turns",
+      "expected": {
+        "turns": [
+          {
+            "content": "Please remember the deployment decision",
+            "role": "user"
+          },
+          {
+            "content": "Actual question",
+            "role": "user"
+          },
+          {
+            "content": "Use the blue deployment, then verify.",
+            "role": "assistant"
+          },
+          {
+            "content": "file_system.edit src/a.ts",
+            "role": "action"
+          },
+          {
+            "content": "Choose a color: green",
+            "role": "user"
+          },
+          {
+            "content": "Final reply exactly once",
+            "role": "assistant"
+          }
+        ]
+      },
+      "fixture": "generation-basic",
+      "layout": "generation",
+      "name": "generation-basic"
+    },
+    {
+      "expect": "turns",
+      "expected": {
+        "turns": [
+          {
+            "content": "Please remember the deployment decision",
+            "role": "user"
+          },
+          {
+            "content": "Actual question",
+            "role": "user"
+          },
+          {
+            "content": "Use the blue deployment, then verify.",
+            "role": "assistant"
+          },
+          {
+            "content": "file_system.edit src/a.ts",
+            "role": "action"
+          },
+          {
+            "content": "Choose a color: green",
+            "role": "user"
+          },
+          {
+            "content": "Final reply exactly once",
+            "role": "assistant"
+          }
+        ]
+      },
+      "fixture": "log-basic",
+      "layout": "log",
+      "name": "log-basic"
+    },
+    {
+      "expect": "failure",
+      "fixture": "unknown-newer",
+      "layout": "generation",
+      "name": "unknown-newer",
+      "reason": "unsupported_store_minor"
+    },
+    {
+      "expect": "failure",
+      "fixture": "corrupt",
+      "layout": "generation",
+      "name": "corrupt",
+      "reason": "digest_mismatch"
+    },
+    {
+      "expect": "turns",
+      "expected": {
+        "turns": [
+          {
+            "content": "completed question",
+            "role": "user"
+          }
+        ]
+      },
+      "fixture": "provisional",
+      "layout": "generation",
+      "name": "provisional"
+    },
+    {
+      "expect": "turns",
+      "expected": {
+        "turns": [
+          {
+            "content": "Choose a color: green",
+            "role": "user"
+          }
+        ]
+      },
+      "fixture": "question-answers",
+      "layout": "generation",
+      "name": "question-answers"
+    },
+    {
+      "expect": "turns",
+      "expected": {
+        "turns": [
+          {
+            "content": "own question",
+            "role": "user"
+          }
+        ]
+      },
+      "fixture": "parent-copy",
+      "layout": "generation",
+      "name": "parent-copy"
+    },
+    {
+      "expect": "compaction",
+      "expected": {
+        "compactionId": "arbitrary-completed-id"
+      },
+      "fixture": "compaction",
+      "layout": "generation",
+      "name": "compaction"
+    }
+  ],
+  "formats": [
+    {
+      "chunks": "plain canonical JSON",
+      "layout": "generation",
+      "storeFormat": "mistral.vibe.unified-session-store/v1",
+      "storeFormatMinor": 10
+    },
+    {
+      "chunks": "plain or gzip canonical JSON",
+      "layout": "generation",
+      "storeFormat": "mistral.vibe.unified-session-store/v1",
+      "storeFormatMinor": 11
+    },
+    {
+      "chunks": "plain canonical JSON; newest plain log only",
+      "layout": "log",
+      "storeFormat": "mistral.vibe.unified-session-store/v1",
+      "storeFormatMinor": 12
+    }
+  ],
+  "operations": [
+    "append_entry",
+    "replace_entry",
+    "remove_entry",
+    "set_envelope",
+    "set_history_entries"
+  ],
+  "source": {
+    "logAdr": "docs/adr/0022-session-store-as-an-append-only-log.md",
+    "storageSource": "harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/_storage.py",
+    "vibeCommit": "d2fb53228473fdce43f012b7ceb4a2249a4aa32d",
+    "vibeRepo": "https://github.com/mistralai/mistral-vibe.git",
+    "vibeTag": "v3.2.8"
+  }
+}

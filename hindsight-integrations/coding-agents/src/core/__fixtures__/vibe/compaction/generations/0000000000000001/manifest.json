@@ -1,0 +1,26 @@
+{
+  "checkpoint": {
+    "path": "checkpoint.json",
+    "sha256": "206ceb4e1387d0007030975170c45e38f7b48597bbc02400fe3868786abc86d2"
+  },
+  "created_at": "2026-01-01T00:00:00.000Z",
+  "execution_state": "quiescent",
+  "generation": "0000000000000001",
+  "interop_export": null,
+  "manifest_version": 1,
+  "projection_state": {
+    "chunks": [
+      "cba112f35853c8f0b6455308f18b261f57759806982594bcd1a9a2907d0f3b9b",
+      "3befeb92e8d1d4c84a387f3f98b0ff4dc912db31520ae2b3982abd55a3146ece"
+    ],
+    "path": "projection-state.json",
+    "sha256": "a4e7df39c81741302e49f57cedce26b3f6ffc46fdbca76de21078ae7f9d93161"
+  },
+  "recovery_journal_segment": { "first_sequence": 2, "path": "journal/0000000000000002.jsonl" },
+  "runtime_state": {
+    "path": "runtime-state.json",
+    "sha256": "c4f268bb558d4f99d82e0b2522218fe054da867eade4cb3d43062be568ef8877"
+  },
+  "session_id": "session-fixture",
+  "snapshot_sequence": 1
+}
