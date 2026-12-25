@@ -185,7 +185,7 @@ export interface SessionStartOutput {
  * Claude-compatible envelope; Cursor's native hooks require snake-case `additional_context`. */
 export interface SessionStartHookSpec {
   harness: string;
-  parse(event: Record<string, unknown>): { cwd?: string; sessionId?: string };
+  parse(event: Record<string, unknown>): { cwd?: string; sessionId?: string; source?: string };
   /** Optional event gate, evaluated before config loading: false makes the hook a silent no-op. */
   accept?(event: Record<string, unknown>): boolean;
   emit(output: SessionStartOutput): unknown;
@@ -525,7 +525,7 @@ export async function runSessionStartHook(
     if (!ev) return;
     if (spec.accept && !spec.accept(ev)) return;
     const { harness } = spec;
-    const { cwd: rawCwd, sessionId } = spec.parse(ev);
+    const { cwd: rawCwd, sessionId, source: parsedSource } = spec.parse(ev);
     const cwd = rawCwd || process.cwd();
 
     // A compaction is a new session start (#6527): the model kept a summary and lost the memory
@@ -533,7 +533,7 @@ export async function runSessionStartHook(
     // session say so with SessionStart `source: "compact"` (Claude Code, Codex, Qwen Code, Factory
     // Droid) and get the rest of this hook too; a bare compaction event only resets.
     const compactionEvent = COMPACTION_EVENTS.has(ev.hook_event_name as string);
-    if ((compactionEvent || ev.source === "compact") && sessionId) {
+    if ((compactionEvent || (parsedSource ?? ev.source) === "compact") && sessionId) {
       resetSessionCache(sessionCacheFile(harness, sessionId));
       diag(harness, "session_compacted", { session: sessionId });
     }

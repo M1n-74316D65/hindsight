@@ -26,10 +26,13 @@ import { zcodeAssistantText } from "../core/transcript-zcode";
 import { kimiPromptText, kimiSessionDir, readKimiTranscript } from "../core/transcript-kimi";
 import { readWorkbuddyTranscript } from "../core/transcript-workbuddy";
 import { readCodebuddyTranscript } from "../core/transcript-codebuddy-ide";
+import { readVibeTranscript } from "../core/transcript-vibe";
+import { pollVibeCompaction } from "../core/vibe-compaction";
 
 export type HookHarnessName =
   | "claude-code"
   | "codex"
+  | "vibe"
   | "antigravity-cli"
   | "cursor-cli"
   | "copilot-cli"
@@ -56,13 +59,15 @@ export type HookLifecycle = "sessionStart" | "prompt" | "stop";
  *             (event/matcher/command/timeout); a fifth key drops EVERY hook in the file, so
  *             its installer writes the block itself. See the installer's kimi adapter.
  */
-export type HookConfigStyle = "nested" | "flat" | "process" | "toml-array";
+export type HookConfigStyle = "nested" | "flat" | "process" | "toml-array" | "vibe-plugin";
 
 export interface HookInstallSpec {
   event: string;
   entry: string;
   /** In `HookHarnessSpec.timeoutUnit` — NOT always seconds. See that field. */
   timeout?: number;
+  /** Native agent matcher, when the host has one (Vibe's main-only prompt/retention hooks). */
+  match?: string;
   /** Installed only when the config asks for autoInject "thoughts" (core/config.ts asksForThoughts):
    *  the live session's tool hook would otherwise start a process on every tool call for nothing. */
   whenThoughts?: true;
@@ -393,6 +398,60 @@ export const HOOK_HARNESSES: Record<HookHarnessName, HookHarnessSpec> = {
       readReply: dcodeAssistantText,
       readTranscript: readCodexTranscript,
       originator: codexOriginator,
+    },
+  },
+  vibe: {
+    configStyle: "vibe-plugin",
+    install: {
+      sessionStart: {
+        event: "session_start",
+        entry: "vibe-sessionstart-hook.js",
+        timeout: 30,
+      },
+      prompt: { event: "pre_agent", entry: "vibe-hook.js", timeout: 30, match: "main" },
+      stop: { event: "post_agent", entry: "vibe-stop-hook.js", timeout: 60, match: "main" },
+    },
+    sessionStart: {
+      harness: "vibe",
+      parse: (ev) => ({
+        cwd: ev.cwd as string | undefined,
+        sessionId: ev.session_id as string | undefined,
+        source: ev.source as string | undefined,
+      }),
+      emit: (out) => ({
+        ...(out.systemMessage ? { system_message: out.systemMessage } : {}),
+        hook_specific_output: {
+          ...(out.additionalContext ? { additional_context: out.additionalContext } : {}),
+        },
+      }),
+    },
+    prompt: {
+      harness: "vibe",
+      sessionStartReachesModel: true,
+      parse: (ev) => {
+        const sessionId = ev.session_id as string | undefined;
+        pollVibeCompaction(sessionId, ev.transcript_path as string | undefined);
+        return {
+          prompt: ev.prompt as string | undefined,
+          cwd: ev.cwd as string | undefined,
+          sessionId,
+        };
+      },
+      emit: (context, notice) => ({
+        ...(notice ? { system_message: notice } : {}),
+        hook_specific_output: { additional_context: context },
+      }),
+    },
+    retain: {
+      hostTimeoutSec: 60,
+      harness: "vibe",
+      parse: (ev) => ({
+        sessionId: ev.session_id as string | undefined,
+        transcriptPath: ev.transcript_path as string | undefined,
+        cwd: ev.cwd as string | undefined,
+        lastAssistantMessage: ev.response_text as string | undefined,
+      }),
+      readTranscript: readVibeTranscript,
     },
   },
   dcode: {

@@ -341,6 +341,8 @@ function mergeHarnessHooks(
   // A harness whose hooks live outside the two JSON shapes must never reach the generic
   // writer: the ternary below would silently take the FLAT branch and emit a JSON block
   // into a file that host never reads. tsc cannot catch that, so fail loudly here.
+  if (spec.configStyle === "vibe-plugin")
+    throw new Error(`${harness} writes its own plugin hooks; mergeHarnessHooks cannot emit them`);
   if (spec.configStyle === "toml-array")
     throw new Error(`${harness} writes its own TOML hook block; mergeHarnessHooks cannot emit it`);
 

@@ -1,9 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
 import { HOOK_HARNESSES, type HookHarnessName } from "./hook-lifecycle";
 import { DEFAULT_REFLECT_TIMEOUT_MS } from "../core/config";
+
+const vibeCompaction = vi.hoisted(() => ({ poll: vi.fn() }));
+vi.mock("../core/vibe-compaction", () => ({ pollVibeCompaction: vibeCompaction.poll }));
 
 // Derived, not hand-listed: a hand-written roster silently stops covering the newest harness, which
 // is exactly the sibling it most needs to cover. (It had already fallen behind — devin-cli was
@@ -45,6 +49,67 @@ describe("HOOK_HARNESSES lifecycle contract", () => {
     }
   });
 
+  it("declares Vibe's native events, matchers, payload schema, and entry points", () => {
+    const vibe = HOOK_HARNESSES.vibe;
+    expect(vibe.configStyle).toBe("vibe-plugin");
+    expect(vibe.install).toEqual({
+      sessionStart: {
+        event: "session_start",
+        entry: "vibe-sessionstart-hook.js",
+        timeout: 30,
+      },
+      prompt: { event: "pre_agent", entry: "vibe-hook.js", timeout: 30, match: "main" },
+      stop: { event: "post_agent", entry: "vibe-stop-hook.js", timeout: 60, match: "main" },
+    });
+    for (const entry of ["vibe-sessionstart-hook.ts", "vibe-hook.ts", "vibe-stop-hook.ts"]) {
+      expect(existsSync(fileURLToPath(new URL(`../${entry}`, import.meta.url))), entry).toBe(true);
+    }
+
+    expect(vibe.sessionStart.parse({ cwd: "/repo", session_id: "s1", source: "resume" })).toEqual({
+      cwd: "/repo",
+      sessionId: "s1",
+      source: "resume",
+    });
+    expect(
+      vibe.sessionStart.emit({ systemMessage: "visible", additionalContext: "context" })
+    ).toEqual({
+      system_message: "visible",
+      hook_specific_output: { additional_context: "context" },
+    });
+
+    vibeCompaction.poll.mockClear();
+    expect(
+      vibe.prompt.parse({
+        prompt: "hello",
+        cwd: "/repo",
+        session_id: "s1",
+        transcript_path: "/session",
+      })
+    ).toEqual({ prompt: "hello", cwd: "/repo", sessionId: "s1" });
+    expect(vibeCompaction.poll).toHaveBeenCalledWith("s1", "/session");
+    expect(vibe.prompt.sessionStartReachesModel).toBe(true);
+    expect(vibe.prompt.emit("context", "visible")).toEqual({
+      system_message: "visible",
+      hook_specific_output: { additional_context: "context" },
+    });
+
+    expect(
+      vibe.retain.parse({
+        session_id: "s1",
+        transcript_path: "/session",
+        cwd: "/repo",
+        response_text: "done",
+      })
+    ).toEqual({
+      sessionId: "s1",
+      transcriptPath: "/session",
+      cwd: "/repo",
+      lastAssistantMessage: "done",
+    });
+    expect(vibe.retain.readTranscript).toBeDefined();
+    expect(vibe.retain.stopShowsNotes).toBeUndefined();
+  });
+
   /**
    * Family guard for the Stop-event reply recovery. A harness that reads `last_assistant_message`
    * off its Stop event MUST also say how to decode it, because the field is not always prose:
@@ -74,7 +139,7 @@ describe("HOOK_HARNESSES lifecycle contract", () => {
       last_assistant_message: "[{'type': 'text', 'text': 'hi'}]",
     };
     // Claude Code sends the reply's text, never a serialized block list.
-    const plainText = new Set<string>(["claude-code"]);
+    const plainText = new Set<string>(["claude-code", "vibe"]);
     for (const harness of HOOK_HARNESS_NAMES) {
       const spec = HOOK_HARNESSES[harness].retain;
       if (spec.parse(probe).lastAssistantMessage === undefined || plainText.has(harness)) continue;
